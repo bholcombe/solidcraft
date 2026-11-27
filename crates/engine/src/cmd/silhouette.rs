@@ -29,7 +29,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let camera = camera(p)?;
     let rows = rows(p)?;
     let wanted = body_names(p)?;
-    let out = outline(s, &camera, wanted.as_deref(), rows)?;
+    let out = outline(s, CMD, &camera, wanted.as_deref(), Framing::Rows(rows))?;
     let mask: Vec<Vec<[usize; 2]>> = out.mask.iter().map(|row| spans(row)).collect();
     let reply = SilhouetteResult {
         width: out.width,
@@ -63,20 +63,49 @@ pub(crate) struct Silhouette {
     pub bodies: usize,
     pub triangles: usize,
     pub mask: Vec<Vec<bool>>,
+    /// The model's box in the view plane, `[[u_min, v_min], [u_max, v_max]]` in mm: the same as
+    /// `lo` and `hi` when tightly framed, the model's own when the grid is fixed.
+    pub model_box: [[f64; 2]; 2],
 }
 
-pub(crate) fn outline(s: &Session, camera: &Camera, wanted: Option<&[String]>, rows: usize) -> Result<Silhouette> {
+/// How [`outline`] lays out its pixel grid.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Framing {
+    /// Tightly framed to the model, this many rows high (the width follows, up to four times).
+    Rows(usize),
+    /// A fixed grid in the view plane, wherever the model is: `view.capture`, and the
+    /// reference pictures `inspect.compare_views` measures against, whose scale is known.
+    Grid(Grid),
+}
+
+/// A fixed pixel grid in the view plane: its top-left corner at (`u0`, `v0`) in mm along the
+/// camera's right and up, `mm_per_px` a pixel, `width` x `height` pixels. Pixel (x, y) covers u
+/// from `u0 + x * mm_per_px` and v down from `v0 - y * mm_per_px`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Grid {
+    pub u0: f64,
+    pub v0: f64,
+    pub mm_per_px: f64,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// The most pixels a fixed grid holds (a mask of one byte a pixel).
+pub(crate) const MAX_GRID_PIXELS: usize = 16 * 1024 * 1024;
+
+/// `cmd` names the command in its errors.
+pub(crate) fn outline(s: &Session, cmd: &str, camera: &Camera, wanted: Option<&[String]>, framing: Framing) -> Result<Silhouette> {
     let state = s.world_state()?;
     if let Some(names) = wanted {
         for name in names {
             if !state.bodies.iter().any(|b| b.name == *name) {
-                return Err(bad(CMD, format!("unknown body name `{name}`")));
+                return Err(bad(cmd, format!("unknown body name `{name}`")));
             }
         }
     }
     let bodies: Vec<_> = state.bodies.iter().filter(|b| wanted.map_or_else(|| s.body_visible(&b.name), |names| names.contains(&b.name))).collect();
     if bodies.is_empty() {
-        return Err(bad(CMD, "nothing visible to outline"));
+        return Err(bad(cmd, "nothing visible to outline"));
     }
 
     let (right, up, back) = camera.basis();
@@ -89,7 +118,7 @@ pub(crate) fn outline(s: &Session, camera: &Camera, wanted: Option<&[String]>, r
             let depth = camera.distance - delta.dot(back);
             if !depth.is_finite() || depth <= 0.0 {
                 return Err(bad(
-                    CMD,
+                    cmd,
                     "part of the model is at or behind the camera: move the camera back, or name the bodies in front of it in `bodies`",
                 ));
             }
@@ -99,7 +128,7 @@ pub(crate) fn outline(s: &Session, camera: &Camera, wanted: Option<&[String]>, r
         };
         let uv = [origin_u + delta.dot(right) * scale, origin_v + delta.dot(up) * scale];
         if uv.iter().any(|v| !v.is_finite()) {
-            return Err(bad(CMD, "projected model coordinates are not finite"));
+            return Err(bad(cmd, "projected model coordinates are not finite"));
         }
         Ok(uv)
     };
@@ -110,7 +139,7 @@ pub(crate) fn outline(s: &Session, camera: &Camera, wanted: Option<&[String]>, r
     let mut triangle_count = 0usize;
     for body in &bodies {
         let mesh = body.mesh();
-        triangle_count = triangle_count.checked_add(mesh.triangles.len()).ok_or_else(|| bad(CMD, "too many triangles"))?;
+        triangle_count = triangle_count.checked_add(mesh.triangles.len()).ok_or_else(|| bad(cmd, "too many triangles"))?;
         let mut projected = Vec::with_capacity(mesh.positions.len());
         for &point in &mesh.positions {
             let uv = project(point)?;
@@ -122,20 +151,38 @@ pub(crate) fn outline(s: &Session, camera: &Camera, wanted: Option<&[String]>, r
         }
         meshes.push((mesh, projected));
     }
-    let u_span = hi[0] - lo[0];
-    let v_span = hi[1] - lo[1];
-    if !u_span.is_finite() || !v_span.is_finite() || (u_span <= 0.0 && v_span <= 0.0) {
-        return Err(bad(CMD, "nothing visible to outline"));
-    }
-    let mm_per_px = (v_span / rows as f64).max(u_span / (4 * rows) as f64);
-    if !mm_per_px.is_finite() || mm_per_px <= 0.0 {
-        return Err(bad(CMD, "outline scale is invalid"));
-    }
-    let width = dimension(u_span, mm_per_px)?;
-    let height = dimension(v_span, mm_per_px)?;
-    let pixels = width.checked_mul(height).filter(|n| *n <= MAX_PIXELS).ok_or_else(|| bad(CMD, "outline exceeds the pixel limit"))?;
+    // The model's own box in the view plane, whatever the grid frames.
+    let model_box = [lo, hi];
+    let (width, height, mm_per_px) = match framing {
+        Framing::Rows(rows) => {
+            let u_span = hi[0] - lo[0];
+            let v_span = hi[1] - lo[1];
+            if !u_span.is_finite() || !v_span.is_finite() || (u_span <= 0.0 && v_span <= 0.0) {
+                return Err(bad(cmd, "nothing visible to outline"));
+            }
+            let mm_per_px = (v_span / rows as f64).max(u_span / (4 * rows) as f64);
+            if !mm_per_px.is_finite() || mm_per_px <= 0.0 {
+                return Err(bad(cmd, "outline scale is invalid"));
+            }
+            (dimension(u_span, mm_per_px)?, dimension(v_span, mm_per_px)?, mm_per_px)
+        }
+        Framing::Grid(grid) => {
+            if !(grid.mm_per_px.is_finite() && grid.mm_per_px > 0.0 && grid.u0.is_finite() && grid.v0.is_finite()) {
+                return Err(bad(cmd, "the pixel grid must be finite with a positive scale"));
+            }
+            if grid.width.checked_mul(grid.height).is_none_or(|n| n > MAX_GRID_PIXELS) {
+                return Err(bad(cmd, "the pixel grid exceeds the pixel limit"));
+            }
+            // From here on the grid's box stands in for the model's: pixels map from it.
+            lo = [grid.u0, grid.v0 - grid.height as f64 * grid.mm_per_px];
+            hi = [grid.u0 + grid.width as f64 * grid.mm_per_px, grid.v0];
+            (grid.width, grid.height, grid.mm_per_px)
+        }
+    };
+    let limit = if matches!(framing, Framing::Grid(_)) { MAX_GRID_PIXELS } else { MAX_PIXELS };
+    let pixels = width.checked_mul(height).filter(|n| *n <= limit).ok_or_else(|| bad(cmd, "outline exceeds the pixel limit"))?;
     if width == 0 || height == 0 {
-        return Err(bad(CMD, "nothing visible to outline"));
+        return Err(bad(cmd, "nothing visible to outline"));
     }
 
     let mut covered = vec![false; pixels];
@@ -149,7 +196,7 @@ pub(crate) fn outline(s: &Session, camera: &Camera, wanted: Option<&[String]>, r
             };
             let tri = [*a, *b, *c].map(|q| [(q[0] - lo[0]) / mm_per_px, (hi[1] - q[1]) / mm_per_px]);
             if tri.iter().flat_map(|p| p.iter()).any(|v| !v.is_finite()) {
-                return Err(bad(CMD, "projected triangle coordinates are not finite"));
+                return Err(bad(cmd, "projected triangle coordinates are not finite"));
             }
             let [a, b, c] = tri;
             let area = edge(a, b, c);
@@ -187,6 +234,7 @@ pub(crate) fn outline(s: &Session, camera: &Camera, wanted: Option<&[String]>, r
         bodies: bodies.len(),
         triangles: triangle_count,
         mask: covered.chunks_exact(width).map(|row| row.to_vec()).collect(),
+        model_box,
     })
 }
 
@@ -214,15 +262,20 @@ pub(crate) fn camera(p: &Value) -> Result<Camera> {
 }
 
 pub(crate) fn body_names(p: &Value) -> Result<Option<Vec<String>>> {
+    body_names_for(p, CMD)
+}
+
+/// [`body_names`], with `cmd` named in its errors.
+pub(crate) fn body_names_for(p: &Value, cmd: &str) -> Result<Option<Vec<String>>> {
     match p.get("bodies") {
         None => Ok(None),
         Some(Value::String(name)) => Ok(Some(vec![name.clone()])),
         Some(Value::Array(names)) if names.len() <= 10_000 => names
             .iter()
-            .map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(CMD, "`bodies` must contain names")))
+            .map(|v| v.as_str().map(str::to_string).ok_or_else(|| bad(cmd, "`bodies` must contain names")))
             .collect::<Result<Vec<_>>>()
             .map(Some),
-        _ => Err(bad(CMD, "`bodies` must be a list of names")),
+        _ => Err(bad(cmd, "`bodies` must be a list of names")),
     }
 }
 

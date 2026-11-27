@@ -97,6 +97,10 @@ impl FeatureKind {
                 &["face"]
             }
             FeatureKind::Emboss { .. } | FeatureKind::Dome { .. } => &["face"],
+            FeatureKind::RotateFace { .. } => &["face", "axis_faces"],
+            FeatureKind::MoveVertex { .. } => &["corner", "target"],
+            FeatureKind::MoveVertices { .. } => &["corner_faces"],
+            FeatureKind::SplitFaceLine { .. } => &["face"],
             FeatureKind::Revolve { .. } => &["to"],
             FeatureKind::Extrude { .. } | FeatureKind::SurfaceExtrude { .. } => &["extent.to", "extent.from", "extent.to2"],
             FeatureKind::SurfaceExtend { .. } => &["up_to"],
@@ -117,6 +121,11 @@ impl FeatureKind {
             | FeatureKind::OffsetFace { body, .. }
             | FeatureKind::DeleteFace { body, .. }
             | FeatureKind::ReplaceFace { body, .. }
+            | FeatureKind::MoveVertex { body, .. }
+            | FeatureKind::RotateFace { body, .. }
+            | FeatureKind::BevelPlanar { body, .. }
+            | FeatureKind::MoveVertices { body, .. }
+            | FeatureKind::SplitFaceLine { body, .. }
             | FeatureKind::SurfaceOffset { body, .. }
             | FeatureKind::SurfaceMidsurface { body, .. }
             | FeatureKind::Boss { body, .. }

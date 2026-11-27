@@ -191,6 +191,54 @@ fn to_sketch(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+/// One traced outline, in the ink grid's pixel coordinates (x right, y down, a pixel's centre at
+/// +0.5): where it starts and its pieces in order, closing back at the start.
+pub(crate) struct TracedLoop {
+    pub start: Vec2,
+    pub pieces: Vec<TracedPiece>,
+    /// How many larger outlines hold it: even is material, odd a hole.
+    pub depth: usize,
+}
+
+/// A piece of a [`TracedLoop`], each from where the previous one ended.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TracedPiece {
+    Line(Vec2),
+    Cubic(Vec2, Vec2, Vec2),
+}
+
+/// Trace `ink` (`w` x `h`, row-major, 0 background to 1 drawing) at `threshold` with the
+/// tracer `canvas.to_sketch` uses: interpolated marching squares, simplified to within
+/// `tolerance` pixels, written as lines and cubic Béziers (or lines only, with `lines_only`).
+/// `solid.from_views` traces each reference view's silhouette with it.
+pub(crate) fn trace_outlines(ink: &[f64], w: usize, h: usize, threshold: f64, tolerance: f64, lines_only: bool) -> Vec<TracedLoop> {
+    if w == 0 || h == 0 || ink.len() != w * h {
+        return Vec::new();
+    }
+    let opts = Opts { threshold, tolerance: if tolerance.is_finite() { tolerance.clamp(0.05, 50.0) } else { 1.0 }, ..Opts::default() };
+    let straight = opts.straight_min * w.max(h) as f64;
+    trace(ink, w, h, &opts)
+        .iter()
+        .map(|l| {
+            let start = l.points.first().copied().unwrap_or_default();
+            let pieces = if lines_only {
+                let mut pts: Vec<TracedPiece> = l.points.iter().skip(1).map(|q| TracedPiece::Line(*q)).collect();
+                pts.push(TracedPiece::Line(start));
+                pts
+            } else {
+                segments(l, &opts, straight)
+                    .into_iter()
+                    .map(|seg| match seg {
+                        Seg::Line(b) => TracedPiece::Line(b),
+                        Seg::Cubic(c1, c2, b) => TracedPiece::Cubic(c1, c2, b),
+                    })
+                    .collect()
+            };
+            TracedLoop { start, pieces, depth: l.depth }
+        })
+        .collect()
+}
+
 fn pick(s: &Session, p: &Value, cmd: &str) -> Result<Canvas> {
     let all = &s.doc.canvases;
     let found = match p.get("canvas") {

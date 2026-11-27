@@ -313,3 +313,187 @@ pub fn offset_faces(b: &Body, at: &[Vec3], distance: f64) -> Result<Body> {
     let moved = crate::offset_backend::offset_faces(&healed, &chosen, distance)?;
     Ok(crate::record::after(moved, &healed, &crate::record::counts(&[b])))
 }
+
+fn polyhedral_error(what: &str, e: solidcore_ops::Error) -> KernelError {
+    match e {
+        solidcore_ops::Error::Refused { reason, .. } => KernelError::Invalid(format!("{what}: {reason}")),
+        e => KernelError::Failed(format!("{what}: {e}")),
+    }
+}
+
+/// Move the corner of `b` at `at` to `to` (solidcore's polyhedral edit): each face around the
+/// corner that stays flat keeps its outline; a face that would bend splits in two through the
+/// moved corner, the rest of it keeping its plane. Only for bodies whose faces are all flat and
+/// whose edges are all straight. Gives the body and where the corner is now. The result's history
+/// is over `[b]`.
+pub fn move_vertex(b: &Body, at: Vec3, to: Vec3) -> Result<(Body, Vec3)> {
+    let _span = solidcraft_profile::span("kernel", "move_vertex");
+    b.require_brep("move vertex")?;
+    // The picked point is a corner found on the body before (snapped and saved): only rounding
+    // may part it from the corner.
+    let edit = solidcore_ops::polyhedral_edit::move_vertex(b.record(), at, to, 1e-6).map_err(|e| polyhedral_error("move vertex", e))?;
+    let corner = edit.corner.unwrap_or(to);
+    Ok((polyhedral_body(edit, b, "move vertex")?, corner))
+}
+
+/// Turn the face of `b` at `at` by `angle` (radians, right-handed about `axis`) about the line
+/// through `origin` along `axis` (solidcore's polyhedral edit): the faces beside it extend or trim
+/// to meet its new plane and keep their own. Only for bodies whose faces are all flat and whose
+/// edges are all straight, and only where the topology survives. The result's history is over
+/// `[b]`.
+pub fn rotate_face(b: &Body, at: Vec3, origin: Vec3, axis: Vec3, angle: f64) -> Result<Body> {
+    let _span = solidcraft_profile::span("kernel", "rotate_face");
+    b.require_brep("rotate face")?;
+    let edit = solidcore_ops::polyhedral_edit::rotate_face(b.record(), at, origin, axis, angle).map_err(|e| polyhedral_error("rotate face", e))?;
+    polyhedral_body(edit, b, "rotate face")
+}
+
+/// Whether two records number their faces and edges alike: the same counts, each edge between
+/// the same two points and each face with as many sides.
+fn same_order(a: &solidcore_record::brep::Brep, b: &solidcore_record::brep::Brep) -> bool {
+    let at = |r: &solidcore_record::brep::Brep, i: u32| r.vertices.get(i as usize).map(|v| Vec3::from(v.point));
+    let ends = |r: &solidcore_record::brep::Brep, e: &solidcore_record::brep::Edge| (at(r, e.vertices[0]), at(r, e.vertices[1]));
+    let close = |p: Option<Vec3>, q: Option<Vec3>| matches!((p, q), (Some(p), Some(q)) if p.dist(q) <= 1e-9);
+    let sides = |f: &solidcore_record::brep::Face| {
+        f.loops
+            .iter()
+            .map(|l| match l {
+                solidcore_record::brep::Loop::Edges { edges } => edges.len(),
+                _ => 0,
+            })
+            .collect::<Vec<_>>()
+    };
+    a.faces.len() == b.faces.len()
+        && a.edges.len() == b.edges.len()
+        && a.faces.iter().zip(&b.faces).all(|(f, g)| sides(f) == sides(g))
+        && a.edges.iter().zip(&b.edges).all(|(e, g)| {
+            let ((p, q), (r, s)) = (ends(a, e), ends(b, g));
+            (close(p, r) && close(q, s)) || (close(p, s) && close(q, r))
+        })
+}
+
+/// The body of a polyhedral edit's record, with its history over `[b]` when the import kept the
+/// record's order of faces and edges (the history is written in that order), else with none.
+fn polyhedral_body(edit: solidcore_ops::polyhedral_edit::PolyhedralEdit, b: &Body, what: &str) -> Result<Body> {
+    record_body_with_history(&edit.body, edit.history, b, what)
+}
+
+fn record_body_with_history(
+    record: &solidcore_record::brep::Brep,
+    history: solidcore_record::brep::history::History,
+    b: &Body,
+    what: &str,
+) -> Result<Body> {
+    let body = crate::smlib_sweeps::body_from_record(record, what)?;
+    if same_order(body.record(), record) { body.with_history(history, &[b]) } else { Ok(body.without_history()) }
+}
+
+/// Where [`move_vertices`] sends the corners.
+#[derive(Clone, Debug, PartialEq)]
+pub enum VertexTargets {
+    /// One point per corner, in order.
+    To(Vec<Vec3>),
+    /// Every corner by the same offset.
+    Offset(Vec3),
+    /// Every corner through an affine map: rows `[a, b, c, d]` giving `a x + b y + c z + d`.
+    Matrix([[f64; 4]; 3]),
+}
+
+/// Move the corners of `b` at `corners` (each a corner found on the body before) to `targets`
+/// (solidcore's polyhedral reshape): faces that stay flat keep their outline; a face that would
+/// bend keeps the part its still corners span, and the rest becomes flat pieces. Only for bodies
+/// whose faces are all flat and whose edges are all straight. The result's history is over
+/// `[b]`.
+pub fn move_vertices(b: &Body, corners: &[Vec3], targets: &VertexTargets) -> Result<Body> {
+    let _span = solidcraft_profile::span("kernel", "move_vertices");
+    b.require_brep("move vertices")?;
+    use solidcore_ops::polyhedral_reshape::Targets;
+    let t = match targets {
+        VertexTargets::To(v) => Targets::To(v.clone()),
+        VertexTargets::Offset(d) => Targets::Offset(*d),
+        VertexTargets::Matrix(m) => Targets::Matrix(*m),
+    };
+    let edit = solidcore_ops::polyhedral_reshape::move_vertices(b.record(), corners, &t, 1e-6).map_err(|e| polyhedral_error("move vertices", e))?;
+    polyhedral_body(edit, b, "move vertices")
+}
+
+/// The corners of the flat face of `b` at `at`: its outer loop's, then its holes'.
+pub fn face_corners(b: &Body, at: Vec3) -> Result<Vec<Vec3>> {
+    b.require_brep("move vertices")?;
+    solidcore_ops::polyhedral_reshape::face_corners(b.record(), at).map_err(|e| polyhedral_error("move vertices", e))
+}
+
+/// Split the flat face of `b` at `face` along the straight line from `from` to `to`, each snapped
+/// to the nearest point of the face's outer boundary (onto a corner within a thousandth of the
+/// body's size). A point on a side becomes a corner of the face and of the face across that side.
+/// The result's history is over `[b]`.
+pub fn split_face_line(b: &Body, face: Vec3, from: Vec3, to: Vec3) -> Result<Body> {
+    let _span = solidcraft_profile::span("kernel", "split_face_line");
+    b.require_brep("split face")?;
+    let snap = b.size() * 1e-3 + 1e-6;
+    let edit = solidcore_ops::polyhedral_reshape::split_face(b.record(), face, from, to, snap).map_err(|e| polyhedral_error("split face", e))?;
+    polyhedral_body(edit, b, "split face")
+}
+
+/// Bevel the edges of `b` at `edges` (a point on each; every edge when `None`) by `distance`
+/// along both faces of each (solidcore's planar bevel): any mix of convex and concave edges, any
+/// number at a corner. Where the distance does not fit at an edge it shrinks there, to no less
+/// than half; an edge where even half does not fit stays sharp. Only for bodies whose faces are
+/// all flat and whose edges are all straight. Gives the body and each edge's middle with the
+/// distance it got. The result's history is over `[b]`.
+pub fn bevel_planar(b: &Body, edges: Option<&[Vec3]>, distance: f64) -> Result<(Body, Vec<(Vec3, f64)>)> {
+    let _span = solidcraft_profile::span("kernel", "bevel_planar");
+    b.require_brep("planar bevel")?;
+    // Edge picks are points found on the body before (snapped and saved): within a thousandth of
+    // its size of the edge.
+    let reach = b.size() * 1e-3 + 1e-6;
+    let r = solidcore_ops::polyhedral_bevel::bevel_planar(b.record(), edges, distance, reach).map_err(|e| polyhedral_error("planar bevel", e))?;
+    let applied = r.edges.iter().map(|e| (e.edge, e.distance)).collect();
+    Ok((record_body_with_history(&r.body, r.history, b, "planar bevel")?, applied))
+}
+
+fn record_of(b: &Body, what: &str) -> Result<()> {
+    b.require_brep(what)
+}
+
+/// The faces of `b` around its corner nearest `corner` (within a millionth of its size): a point
+/// inside each, near the corner, to find the corner again by its faces after earlier edits.
+pub fn corner_faces(b: &Body, corner: Vec3) -> Result<Vec<Vec3>> {
+    record_of(b, "move vertex")?;
+    solidcore_ops::polyhedral_edit::corner_faces(b.record(), corner, b.size() * 1e-6 + 1e-6).map_err(|e| polyhedral_error("move vertex", e))
+}
+
+/// The corner of `b` the faces at `faces` all share, nearest `near`.
+pub fn corner_at_faces(b: &Body, faces: &[Vec3], near: Vec3) -> Result<Vec3> {
+    record_of(b, "move vertex")?;
+    solidcore_ops::polyhedral_edit::corner_at_faces(b.record(), faces, near).map_err(|e| polyhedral_error("move vertex", e))
+}
+
+/// The straight edge of `b` nearest `at` (within a millionth of its size): its two ends and a
+/// point inside each of the two faces along it.
+pub fn edge_faces(b: &Body, at: Vec3) -> Option<(Vec3, Vec3, Vec<Vec3>)> {
+    solidcore_ops::polyhedral_edit::edge_faces(b.record(), at, b.size() * 1e-6 + 1e-6)
+}
+
+/// The edge of `b` between the two faces at `faces`, nearest `near`: a point on it and its
+/// direction, run the way `like` points.
+pub fn edge_of_faces(b: &Body, faces: &[Vec3], near: Vec3, like: Vec3) -> Result<(Vec3, Vec3)> {
+    record_of(b, "rotate face")?;
+    solidcore_ops::polyhedral_edit::edge_of_faces(b.record(), faces, near, like).map_err(|e| polyhedral_error("rotate face", e))
+}
+
+/// `axis` or its reverse: the one about which a positive turn of the face of `b` at `at` moves it
+/// outward. `None` where the axis runs near the face's middle.
+pub fn outward_axis(b: &Body, at: Vec3, origin: Vec3, axis: Vec3) -> Option<Vec3> {
+    solidcore_ops::polyhedral_edit::outward_axis(b.record(), at, origin, axis)
+}
+
+/// The corner of `b` nearest `at`, exact, and its distance.
+pub fn nearest_corner(b: &Body, at: Vec3) -> Option<(Vec3, f64)> {
+    solidcore_ops::polyhedral_edit::nearest_corner(b.record(), at)
+}
+
+/// The straight edge of `b` nearest `at`: its two ends, exact, and its distance.
+pub fn nearest_straight_edge(b: &Body, at: Vec3) -> Option<(Vec3, Vec3, f64)> {
+    solidcore_ops::polyhedral_edit::nearest_straight_edge(b.record(), at)
+}

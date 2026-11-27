@@ -122,6 +122,124 @@ pub(super) fn eval(doc: &Document, vals: &BTreeMap<String, Value>, f: &Feature, 
             }
             Ok(())
         }
+        FeatureKind::MoveVertex { at, to, corner, offset, target, target_body, body } => {
+            let i = body_at(st, body, &[at.0])?;
+            let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Invalid("body".into())) };
+            // The corner where its faces meet now, and the target where it follows the corner.
+            let from = if corner.is_empty() { at.0 } else { kernel::corner_at_faces(&mb.body, &crate::points::plain::<Vec3, _>(corner), at.0)? };
+            let dest = if !target.is_empty() {
+                let named = target_body.as_ref().or(body.as_ref());
+                let tb = match named {
+                    Some(n) => st.body(n).ok_or_else(|| DocError::Unknown(format!("body `{n}`")))?,
+                    None => &mb,
+                };
+                kernel::corner_at_faces(&tb.body, &crate::points::plain::<Vec3, _>(target), to.0)?
+            } else if let Some(d) = offset {
+                from + d.0
+            } else {
+                to.0
+            };
+            let (moved, _) = kernel::move_vertex(&mb.body, from, dest)?;
+            let b = Traced::step(moved, &[&mb.traced()]);
+            if let Some(slot) = st.bodies.get_mut(i) {
+                *slot = mb.remade(b);
+            }
+            Ok(())
+        }
+        FeatureKind::MoveVertices { corners, corner_faces, face_counts, to, offset, matrix, body } => {
+            let picks = crate::points::plain::<Vec3, _>(corners);
+            let i = body_at(st, body, &picks)?;
+            let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Invalid("body".into())) };
+            // Each corner where its faces meet now.
+            let faces = crate::points::plain::<Vec3, _>(corner_faces);
+            let by_faces = face_counts.len() == picks.len() && face_counts.iter().map(|n| *n as usize).sum::<usize>() == faces.len();
+            let mut now = Vec::with_capacity(picks.len());
+            let mut start = 0usize;
+            for (k, p) in picks.iter().enumerate() {
+                let n = if by_faces { face_counts.get(k).map_or(0, |n| *n as usize) } else { 0 };
+                let own = faces.get(start..start + n).unwrap_or_default();
+                start += n;
+                now.push(if own.is_empty() { *p } else { kernel::corner_at_faces(&mb.body, own, *p)? });
+            }
+            let targets = if !to.is_empty() {
+                kernel::VertexTargets::To(crate::points::plain::<Vec3, _>(to))
+            } else if let Some(d) = offset {
+                kernel::VertexTargets::Offset(d.0)
+            } else if let [a, b, c, d, e, f2, g, h, k, l, m, n] = matrix.as_slice() {
+                kernel::VertexTargets::Matrix([[*a, *b, *c, *d], [*e, *f2, *g, *h], [*k, *l, *m, *n]])
+            } else {
+                return Err(DocError::Invalid("move vertices needs targets, an offset or a matrix of 12 numbers".into()));
+            };
+            let moved = kernel::move_vertices(&mb.body, &now, &targets)?;
+            let b = Traced::step(moved, &[&mb.traced()]);
+            if let Some(slot) = st.bodies.get_mut(i) {
+                *slot = mb.remade(b);
+            }
+            Ok(())
+        }
+        FeatureKind::SplitFaceLine { face, from, to, body } => {
+            let i = body_at(st, body, &[face.0])?;
+            let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Invalid("body".into())) };
+            let split = kernel::split_face_line(&mb.body, face.0, from.0, to.0)?;
+            let b = Traced::step(split, &[&mb.traced()]);
+            if let Some(slot) = st.bodies.get_mut(i) {
+                *slot = mb.remade(b);
+            }
+            Ok(())
+        }
+        FeatureKind::BevelPlanar { edges, distance, body } => {
+            let d = val(vals, distance, Kind::Length)?;
+            if !(d > 0.0) {
+                return Err(DocError::Invalid("the bevel distance must be positive".into()));
+            }
+            let picks = crate::points::plain::<Vec3, _>(edges);
+            let i = match (picks.is_empty(), body) {
+                (true, None) if st.bodies.len() == 1 => 0,
+                (true, None) => return Err(DocError::Invalid("name the body to bevel all of its edges".into())),
+                _ => body_at(st, body, &picks)?,
+            };
+            let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Invalid("body".into())) };
+            // Picked edges are found again by name after earlier edits, as a chamfer's are.
+            let found = if picks.is_empty() {
+                None
+            } else {
+                let idx: Vec<usize> = (0..edges.len()).collect();
+                let mut w = None;
+                let found = blend_edges_on(&mb, f, edges, &idx, bodies_placed_before(doc, f), &mut w)?;
+                if let Some(w) = w {
+                    *warning = Some(w);
+                }
+                Some(found)
+            };
+            let (out, applied) = kernel::bevel_planar(&mb.body, found.as_deref(), d)?;
+            if let Some(note) = crate::bevel_note(d, &applied) {
+                *warning = Some(match warning.take() {
+                    Some(w) => format!("{w}; {note}"),
+                    None => note,
+                });
+            }
+            let b = Traced::step(out, &[&mb.traced()]);
+            if let Some(slot) = st.bodies.get_mut(i) {
+                *slot = mb.remade(b);
+            }
+            Ok(())
+        }
+        FeatureKind::RotateFace { face, origin, axis, angle, axis_faces, body } => {
+            let a = val(vals, angle, Kind::Angle)?;
+            let i = body_at(st, body, &[face.0])?;
+            let Some(mb) = st.bodies.get(i).cloned() else { return Err(DocError::Invalid("body".into())) };
+            let (origin, axis) = if axis_faces.is_empty() {
+                (origin.0, axis.0)
+            } else {
+                kernel::edge_of_faces(&mb.body, &crate::points::plain::<Vec3, _>(axis_faces), origin.0, axis.0)?
+            };
+            let turned = kernel::rotate_face(&mb.body, face.0, origin, axis, a)?;
+            let b = Traced::step(turned, &[&mb.traced()]);
+            if let Some(slot) = st.bodies.get_mut(i) {
+                *slot = mb.remade(b);
+            }
+            Ok(())
+        }
         FeatureKind::Align { bodies, from, to, from_normal, to_normal, flip, from_plane, to_plane, axes, from_frame, to_frame, angle } => {
             // A plane on either side is worked out now, so the bodies follow it when it moves.
             let (mut from, mut from_normal) = (from.0, from_normal.and_then(|n| n.normalized()));

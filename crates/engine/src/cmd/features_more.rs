@@ -1,4 +1,4 @@
-//! Rib, Web, Emboss, Dome, Replace Face, Align and Remove.
+//! Rib, Web, Emboss, Dome, Replace Face, Move Vertex, Snap Vertex, Rotate Face, Align and Remove.
 
 use serde_json::Value;
 use solidcore_record::Vec3;
@@ -16,7 +16,10 @@ use super::features::{
 use crate::params::{bad, bool_, expr, expr_problem, req_expr, str_, string_list, vec3};
 use crate::schema::align::AlignParams;
 use crate::schema::features::FeatureResult;
-use crate::schema::features_more::{BoundaryFillParams, CoilParams, DomeParams, EmbossParams, RemoveParams, ReplaceFaceParams, RibParams};
+use crate::schema::features_more::{
+    AppliedDistance, BevelPlanarParams, BevelPlanarResult, BoundaryFillParams, ClearanceCutParams, CoilParams, DomeParams, EmbossParams,
+    MoveVertexParams, MoveVerticesParams, RemoveParams, ReplaceFaceParams, RibParams, RotateFaceParams, SnapVertexParams, SplitFaceLineParams,
+};
 use crate::schema::{TypedContract, output_schema_for};
 use crate::{Result, Session};
 
@@ -29,6 +32,13 @@ const COIL_CONTRACT: TypedContract<CoilParams> = TypedContract::new();
 const EMBOSS_CONTRACT: TypedContract<EmbossParams> = TypedContract::new();
 const DOME_CONTRACT: TypedContract<DomeParams> = TypedContract::new();
 const REPLACE_FACE_CONTRACT: TypedContract<ReplaceFaceParams> = TypedContract::new();
+const MOVE_VERTEX_CONTRACT: TypedContract<MoveVertexParams> = TypedContract::new();
+const SNAP_VERTEX_CONTRACT: TypedContract<SnapVertexParams> = TypedContract::new();
+const ROTATE_FACE_CONTRACT: TypedContract<RotateFaceParams> = TypedContract::new();
+const BEVEL_PLANAR_CONTRACT: TypedContract<BevelPlanarParams> = TypedContract::new();
+const MOVE_VERTICES_CONTRACT: TypedContract<MoveVerticesParams> = TypedContract::new();
+const SPLIT_FACE_LINE_CONTRACT: TypedContract<SplitFaceLineParams> = TypedContract::new();
+const CLEARANCE_CUT_CONTRACT: TypedContract<ClearanceCutParams> = TypedContract::new();
 
 pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("solid.boundary_fill", "Boundary Fill", crate::checked!("solid.boundary_fill", boundary_fill)).begins_edit()
@@ -79,6 +89,48 @@ pub static COMMANDS: &[CommandSpec] = &[
         .at("SOLID", "MODIFY")
         .icon("replace_face")
         .params("faces: [[x,y,z] points on planar faces, or face names from model.faces]; target: plane (XY|XZ|YZ|construction plane|{origin, normal}) | target_face: [x,y,z] on a parallel planar face; body?"),
+    CommandSpec::new("solid.move_vertex", "Move Vertex", crate::checked!("solid.move_vertex", move_vertex)).begins_edit()
+        .contract(&MOVE_VERTEX_CONTRACT)
+        .output(output_schema_for::<FeatureResult>)
+        .at("SOLID", "MODIFY")
+        .icon("move")
+        .params("vertex: [x,y,z] at or near the corner (the nearest corner is taken); to: [x,y,z] | offset: [dx,dy,dz]; body? (a body whose faces are all flat; default: the one with the nearest corner). Faces around the corner that stay flat keep their outline; a face that would bend splits in two through the moved corner"),
+    CommandSpec::new("solid.snap_vertex", "Snap Vertex", crate::checked!("solid.snap_vertex", snap_vertex)).begins_edit()
+        .contract(&SNAP_VERTEX_CONTRACT)
+        .output(output_schema_for::<FeatureResult>)
+        .at("SOLID", "MODIFY")
+        .icon("align")
+        .params("vertex: [x,y,z] at or near the corner to move; target: [x,y,z] at or near the corner to move onto (of any body); body?; target_body?. Move Vertex onto the target corner"),
+    CommandSpec::new("solid.rotate_face", "Rotate Face", crate::checked!("solid.rotate_face", rotate_face)).begins_edit()
+        .contract(&ROTATE_FACE_CONTRACT)
+        .output(output_schema_for::<FeatureResult>)
+        .at("SOLID", "MODIFY")
+        .icon("replace_face")
+        .params("face: [x,y,z] on a flat face, or a face name from model.faces; angle: expr; axis_edge: [x,y,z] on a straight edge (a positive angle turns the face outward about it; the edge is looked for on the face's body first and followed after earlier edits) | axis: {origin: [x,y,z], dir: [x,y,z]} (right-handed about dir); body? (a body whose faces are all flat). The faces beside it extend or trim to meet its new plane"),
+    CommandSpec::new("solid.bevel_planar", "Bevel Planar", crate::checked!("solid.bevel_planar", bevel_planar)).begins_edit()
+        .contract(&BEVEL_PLANAR_CONTRACT)
+        .output(output_schema_for::<BevelPlanarResult>)
+        .at("SOLID", "MODIFY")
+        .icon("chamfer")
+        .params("distance: expr (along both faces of each edge); edges?: [[x,y,z] | {body, index}] (default: every edge of the body); body? (a body whose faces are all flat; needed with no edges when there are several bodies). Works where convex and concave edges meet and where any number of edges meet. Where the distance does not fit at an edge it shrinks there to the largest that fits, no less than half; an edge where even half does not fit stays sharp. Returns `distances_applied: [{edge, distance}]` for each edge that did not get the full distance"),
+    CommandSpec::new("solid.move_vertices", "Move Vertices", crate::checked!("solid.move_vertices", move_vertices)).begins_edit()
+        .contract(&MOVE_VERTICES_CONTRACT)
+        .output(output_schema_for::<FeatureResult>)
+        .at("SOLID", "MODIFY")
+        .icon("move")
+        .params("the corners: moves: [{vertex: [x,y,z], to: [x,y,z]}] | vertices: [[x,y,z]] | edge: [x,y,z] (its two ends) | face: [x,y,z] or a face name (its corners); with vertices, edge or face, where they go: offset: [dx,dy,dz] | matrix: 3 or 4 rows of 4 numbers (affine, applied to each corner) | target: [x,y,z] (a corner of any body: the picked corner nearest it lands on it, the others move with it); body? (a body whose faces are all flat). Faces that stay flat keep their outline; a face that would bend keeps the part its still corners span and the rest becomes flat pieces"),
+    CommandSpec::new("solid.split_face_line", "Split Face by Line", crate::checked!("solid.split_face_line", split_face_line)).begins_edit()
+        .contract(&SPLIT_FACE_LINE_CONTRACT)
+        .output(output_schema_for::<FeatureResult>)
+        .at("SOLID", "MODIFY")
+        .icon("split_face")
+        .params("face: [x,y,z] on a flat face, or a face name; from: [x,y,z]; to: [x,y,z] (each snapped to the nearest point of the face's outer boundary, onto a corner when near one); body? (a body whose faces are all flat). The two pieces keep the face's plane; Move Vertices can then fold the crease"),
+    CommandSpec::new("solid.clearance_cut", "Clearance Cut", crate::checked!("solid.clearance_cut", clearance_cut)).begins_edit()
+        .contract(&CLEARANCE_CUT_CONTRACT)
+        .output(output_schema_for::<FeatureResult>)
+        .at("SOLID", "MODIFY")
+        .icon("combine")
+        .params("body: the body to cut; by: [body] (kept as they are); gap: expr (each `by` body grown this far along its faces' outward normals before it cuts, so a seam that wide is left). Refused, naming the body, when a `by` body cannot be grown by the gap. Recorded as a Combine cut with an offset"),
     CommandSpec::new("solid.align", "Align", crate::checked!("solid.align", align)).begins_edit()
         .at("SOLID", "MODIFY")
         .icon("align")
@@ -577,6 +629,420 @@ fn replace_face(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let body = picked.body.clone().map(BodyName);
     super::features::add_face_feature(&picked, s, p, FeatureKind::ReplaceFace { faces: faces.into_iter().map(FacePick).collect(), target, body })
+}
+
+/// The corner nearest `at`, exact, on body `body` or on any body: the body's name and the corner.
+fn corner_near(s: &Session, at: Vec3, body: Option<&str>, cmd: &str, key: &str) -> Result<(String, Vec3)> {
+    let st = s.model.state();
+    if let Some(n) = body
+        && st.body(n).is_none()
+    {
+        return Err(bad(cmd, format!("no body `{n}`")));
+    }
+    let mut best: Option<(String, Vec3, f64)> = None;
+    for b in st.bodies.iter().filter(|b| body.is_none_or(|n| b.name == n)) {
+        if let Some((corner, d)) = solidcraft_doc::kernel::nearest_corner(&b.body, at)
+            && best.as_ref().is_none_or(|(.., bd)| d < *bd)
+        {
+            best = Some((b.name.clone(), corner, d));
+        }
+    }
+    best.map(|(n, c, _)| (n, c)).ok_or_else(|| bad(cmd, format!("there is no corner of a solid body near `{key}`")))
+}
+
+/// Where a Move Vertex feature sends its corner.
+enum Dest {
+    /// A fixed point.
+    To(Vec3),
+    /// The corner moved this far: it follows the corner.
+    Offset(Vec3),
+    /// The corner of `body` nearest this point: it follows that corner's faces.
+    Corner(String, Vec3),
+}
+
+/// Add the Move Vertex feature that takes the corner `corner` of `body` to `dest`. The corner,
+/// and a target corner, are stored by the faces around them, so they are found again after
+/// earlier edits.
+fn vertex_feature(s: &mut Session, p: &Value, cmd: &str, body: String, corner: Vec3, dest: Dest) -> Result<Value> {
+    let st = s.model.state();
+    let faces_of = |name: &str, at: Vec3| -> Result<Vec<FacePick>> {
+        let b = st.body(name).ok_or_else(|| bad(cmd, format!("no body `{name}`")))?;
+        let faces = solidcraft_doc::kernel::corner_faces(&b.body, at).map_err(|e| bad(cmd, e.to_string()))?;
+        Ok(faces.into_iter().map(FacePick).collect())
+    };
+    let corner_faces = faces_of(&body, corner)?;
+    let (to, offset, target, target_body) = match dest {
+        Dest::To(to) => (to, None, Vec::new(), None),
+        Dest::Offset(d) => (corner + d, Some(Dir(d)), Vec::new(), None),
+        Dest::Corner(name, at) => {
+            let target = faces_of(&name, at)?;
+            (at, None, target, (name != body).then_some(BodyName(name)))
+        }
+    };
+    if corner == to {
+        return Err(bad(cmd, "the corner is already at the target"));
+    }
+    add_feature(
+        s,
+        p,
+        FeatureKind::MoveVertex {
+            at: Position(corner),
+            to: Position(to),
+            corner: corner_faces,
+            offset,
+            target,
+            target_body,
+            body: Some(BodyName(body)),
+        },
+    )
+}
+
+fn move_vertex(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.move_vertex";
+    let at = p.get("vertex").and_then(vec3).ok_or_else(|| bad(cmd, "`vertex` must be a point [x, y, z] at or near the corner to move"))?;
+    let (body, corner) = corner_near(s, at, str_(p, "body"), cmd, "vertex")?;
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let dest = match (given("to"), given("offset")) {
+        (true, true) => return Err(bad(cmd, "give `to` or `offset`, not both")),
+        (false, false) => return Err(bad(cmd, "give `to` (a point) or `offset` ([dx, dy, dz])")),
+        (true, false) => Dest::To(p.get("to").and_then(vec3).ok_or_else(|| bad(cmd, "`to` must be a point [x, y, z]"))?),
+        (false, true) => Dest::Offset(p.get("offset").and_then(vec3).ok_or_else(|| bad(cmd, "`offset` must be [dx, dy, dz]"))?),
+    };
+    vertex_feature(s, p, cmd, body, corner, dest)
+}
+
+fn snap_vertex(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.snap_vertex";
+    let at = p.get("vertex").and_then(vec3).ok_or_else(|| bad(cmd, "`vertex` must be a point [x, y, z] at or near the corner to move"))?;
+    let target = p.get("target").and_then(vec3).ok_or_else(|| bad(cmd, "`target` must be a point [x, y, z] at or near the corner to move onto"))?;
+    let (body, corner) = corner_near(s, at, str_(p, "body"), cmd, "vertex")?;
+    let (target_body, to) = corner_near(s, target, str_(p, "target_body"), cmd, "target")?;
+    vertex_feature(s, p, cmd, body, corner, Dest::Corner(target_body, to))
+}
+
+fn rotate_face(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.rotate_face";
+    let raw = p.get("face").ok_or_else(|| bad(cmd, "`face` must be a point [x, y, z] on the face or a face name"))?;
+    let face = super::face::face_ref(s, raw, str_(p, "body"), cmd)?;
+    let picked = super::face::faces_body(s, p, std::slice::from_ref(raw), &[face]);
+    let angle = req_expr(cmd, p, "angle")?;
+    check_expr(s, &angle, Kind::Angle, cmd, "angle")?;
+    let (origin, axis, axis_faces) = match (p.get("axis_edge").filter(|v| !v.is_null()), p.get("axis").filter(|v| !v.is_null())) {
+        (Some(_), Some(_)) => return Err(bad(cmd, "give `axis_edge` or `axis`, not both")),
+        (None, None) => return Err(bad(cmd, "give `axis_edge` (a point on a straight edge) or `axis` ({origin, dir})")),
+        (Some(v), None) => {
+            let at = vec3(v).ok_or_else(|| bad(cmd, "`axis_edge` must be a point [x, y, z] on a straight edge"))?;
+            let st = s.model.state();
+            // The edge on the face's own body when there is one there, else on any body.
+            let mut best: Option<(String, Vec3, Vec3, f64)> = None;
+            let own = picked.body.clone().or_else(|| super::face::bodies_on_boundary(&st, face).into_iter().next());
+            let own = own.as_deref();
+            for pass in [true, false] {
+                for b in st.bodies.iter().filter(|b| !pass || own.is_none_or(|n| b.name == n)) {
+                    if let Some(e) = solidcraft_doc::kernel::nearest_straight_edge(&b.body, at)
+                        && best.as_ref().is_none_or(|(.., bd)| e.2 < *bd)
+                    {
+                        best = Some((b.name.clone(), e.0, e.1, e.2));
+                    }
+                }
+                if best.as_ref().is_some_and(|(.., d)| *d <= 1e-6 + 1e-3) {
+                    break;
+                }
+            }
+            let (edge_body, start, end, _) = best.ok_or_else(|| bad(cmd, "there is no straight edge near `axis_edge`"))?;
+            let eb = st.body(&edge_body).ok_or_else(|| bad(cmd, format!("no body `{edge_body}`")))?;
+            let fb = own.and_then(|n| st.body(n)).unwrap_or(eb);
+            // A positive angle turns the face outward about its edge: the direction is chosen
+            // once, here, and saved.
+            let along = end - start;
+            let axis = solidcraft_doc::kernel::outward_axis(&fb.body, face, start, along).unwrap_or(along);
+            // On the face's own body the axis follows the edge's faces after earlier edits.
+            let faces = match solidcraft_doc::kernel::edge_faces(&eb.body, at) {
+                Some((.., faces)) if Some(edge_body.as_str()) == own => faces.into_iter().map(FacePick).collect(),
+                _ => Vec::new(),
+            };
+            (start, axis, faces)
+        }
+        (None, Some(v)) => {
+            let origin = v.get("origin").and_then(vec3).ok_or_else(|| bad(cmd, "`axis.origin` must be a point [x, y, z]"))?;
+            let dir = v.get("dir").and_then(vec3).ok_or_else(|| bad(cmd, "`axis.dir` must be a direction [x, y, z]"))?;
+            (origin, dir, Vec::new())
+        }
+    };
+    if axis == Vec3::ZERO {
+        return Err(bad(cmd, "the axis needs a direction"));
+    }
+    let body = picked.body.clone().map(BodyName);
+    add_face_feature(
+        &picked,
+        s,
+        p,
+        FeatureKind::RotateFace { face: FacePick(face), origin: Position(origin), axis: Dir(axis), angle, axis_faces, body },
+    )
+}
+
+fn bevel_planar(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.bevel_planar";
+    let distance = req_expr(cmd, p, "distance")?;
+    check_expr(s, &distance, Kind::Length, cmd, "distance")?;
+    let value = s.doc.eval(&distance, Kind::Length).map_err(|e| bad(cmd, format!("distance: {e}")))?;
+    if !(value > 0.0) {
+        return Err(bad(cmd, "`distance` must be a positive length"));
+    }
+    let picked = p.get("edges").and_then(Value::as_array).is_some_and(|a| !a.is_empty());
+    let (edges, body) = if picked {
+        let picks = super::features::edge_points(s, p, cmd)?;
+        (picks.points, picks.body.or_else(|| str_(p, "body").map(str::to_string)))
+    } else {
+        let st = s.model.state();
+        let body = match str_(p, "body") {
+            Some(n) if st.body(n).is_some() => n.to_string(),
+            Some(n) => return Err(bad(cmd, format!("no body `{n}`"))),
+            None if st.bodies.len() == 1 => st.bodies.first().map(|b| b.name.clone()).unwrap_or_default(),
+            None => return Err(bad(cmd, "give `body` to bevel every edge of it, or pick `edges`")),
+        };
+        (Vec::new(), Some(body))
+    };
+    // What each edge gets, worked out on the body as it is now, for the reply.
+    let st = s.model.state();
+    let target = match &body {
+        Some(n) => st.body(n),
+        None => edges
+            .first()
+            .and_then(|e| st.bodies.iter().find(|b| solidcraft_doc::kernel::nearest_straight_edge(&b.body, *e).is_some_and(|x| x.2 < 1e-6))),
+    };
+    let applied = match target {
+        Some(b) => {
+            let picks = (!edges.is_empty()).then_some(edges.as_slice());
+            solidcraft_doc::kernel::bevel_planar(&b.body, picks, value).map(|(_, a)| a).map_err(|e| bad(cmd, e.to_string()))?
+        }
+        None => Vec::new(),
+    };
+    let mut out =
+        add_feature(s, p, FeatureKind::BevelPlanar { edges: edges.into_iter().map(Position).collect(), distance, body: body.map(BodyName) })?;
+    let short: Vec<AppliedDistance> =
+        applied.into_iter().filter(|(_, d)| *d < value).map(|(e, distance)| AppliedDistance { edge: [e.x, e.y, e.z], distance }).collect();
+    if !short.is_empty() {
+        out["distances_applied"] = serde_json::to_value(short).map_err(|e| crate::EngineError::Internal(cmd.into(), e.to_string()))?;
+    }
+    Ok(out)
+}
+
+/// The corners of body `body` near each of `at`, exact: `(body, corners)`. With no body named,
+/// the body with the corner nearest the first point.
+fn corners_near(s: &Session, at: &[Vec3], body: Option<&str>, cmd: &str) -> Result<(String, Vec<Vec3>)> {
+    let first = at.first().copied().ok_or_else(|| bad(cmd, "give at least one corner"))?;
+    let (name, _) = corner_near(s, first, body, cmd, "vertices")?;
+    let mut out = Vec::with_capacity(at.len());
+    for p in at {
+        let (_, c) = corner_near(s, *p, Some(&name), cmd, "vertices")?;
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    Ok((name, out))
+}
+
+/// A 3 x 4 affine map from 3 or 4 rows of 4 numbers (a 4th row must be 0, 0, 0, 1).
+fn matrix_rows(v: &Value, cmd: &str) -> Result<Vec<f64>> {
+    let shape = || bad(cmd, "`matrix` must be 3 or 4 rows of 4 numbers (a 4th row 0, 0, 0, 1)");
+    let rows = v.as_array().filter(|r| r.len() == 3 || r.len() == 4).ok_or_else(shape)?;
+    let mut out = Vec::with_capacity(16);
+    for row in rows {
+        let r = row.as_array().filter(|r| r.len() == 4).ok_or_else(shape)?;
+        for x in r {
+            out.push(x.as_f64().filter(|x| x.is_finite()).ok_or_else(shape)?);
+        }
+    }
+    if out.len() == 16 {
+        if out.get(12..) != Some(&[0.0, 0.0, 0.0, 1.0][..]) {
+            return Err(shape());
+        }
+        out.truncate(12);
+    }
+    Ok(out)
+}
+
+fn move_vertices(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.move_vertices";
+    let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
+    let forms = ["moves", "vertices", "edge", "face"].iter().filter(|k| given(k)).count();
+    if forms != 1 {
+        return Err(bad(cmd, "give exactly one of `moves`, `vertices`, `edge` and `face`"));
+    }
+    let body_arg = str_(p, "body");
+    let (body, corners, to) = if given("moves") {
+        let list = p
+            .get("moves")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty() && a.len() <= 10_000)
+            .ok_or_else(|| bad(cmd, "`moves` must list 1 to 10000 {vertex, to}"))?;
+        let mut at = Vec::with_capacity(list.len());
+        let mut to = Vec::with_capacity(list.len());
+        for m in list {
+            at.push(m.get("vertex").and_then(vec3).ok_or_else(|| bad(cmd, "each move needs `vertex`: [x, y, z]"))?);
+            to.push(m.get("to").and_then(vec3).ok_or_else(|| bad(cmd, "each move needs `to`: [x, y, z]"))?);
+        }
+        if ["offset", "matrix", "target"].iter().any(|k| given(k)) {
+            return Err(bad(cmd, "`moves` gives each target; leave out `offset`, `matrix` and `target`"));
+        }
+        let (body, corners) = corners_near(s, &at, body_arg, cmd)?;
+        if corners.len() != at.len() {
+            return Err(bad(cmd, "two moves pick the same corner"));
+        }
+        (body, corners, to)
+    } else {
+        let (body, corners) = if given("vertices") {
+            let list = p
+                .get("vertices")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty() && a.len() <= 10_000)
+                .ok_or_else(|| bad(cmd, "`vertices` must list 1 to 10000 points"))?;
+            let at: Vec<Vec3> =
+                list.iter().map(|v| vec3(v).ok_or_else(|| bad(cmd, "each of `vertices` must be [x, y, z]"))).collect::<Result<_>>()?;
+            corners_near(s, &at, body_arg, cmd)?
+        } else if given("edge") {
+            let at = p.get("edge").and_then(vec3).ok_or_else(|| bad(cmd, "`edge` must be a point [x, y, z] on a straight edge"))?;
+            let st = s.model.state();
+            let mut best: Option<(String, Vec3, Vec3, f64)> = None;
+            for b in st.bodies.iter().filter(|b| body_arg.is_none_or(|n| b.name == n)) {
+                if let Some(e) = solidcraft_doc::kernel::nearest_straight_edge(&b.body, at)
+                    && best.as_ref().is_none_or(|(.., d)| e.2 < *d)
+                {
+                    best = Some((b.name.clone(), e.0, e.1, e.2));
+                }
+            }
+            let (name, a, b, _) = best.ok_or_else(|| bad(cmd, "there is no straight edge near `edge`"))?;
+            (name, vec![a, b])
+        } else {
+            let raw = p.get("face").ok_or_else(|| bad(cmd, "`face` must be a point [x, y, z] on a flat face or a face name"))?;
+            let face = super::face::face_ref(s, raw, body_arg, cmd)?;
+            let picked = super::face::faces_body(s, p, std::slice::from_ref(raw), &[face]);
+            let st = s.model.state();
+            let name = picked
+                .body
+                .or_else(|| super::face::bodies_on_boundary(&st, face).into_iter().next())
+                .ok_or_else(|| bad(cmd, "there is no body at `face`"))?;
+            let b = st.body(&name).ok_or_else(|| bad(cmd, format!("no body `{name}`")))?;
+            let corners = solidcraft_doc::kernel::face_corners(&b.body, face).map_err(|e| bad(cmd, e.to_string()))?;
+            (name, corners)
+        };
+        let ways = ["offset", "matrix", "target"].iter().filter(|k| given(k)).count();
+        if ways != 1 {
+            return Err(bad(cmd, "give exactly one of `offset`, `matrix` and `target` with `vertices`, `edge` or `face`"));
+        }
+        if given("target") {
+            // The picked corner nearest the target lands on it; the others move with it.
+            let target = p.get("target").and_then(vec3).ok_or_else(|| bad(cmd, "`target` must be a point [x, y, z] at or near a corner"))?;
+            let (_, onto) = corner_near(s, target, str_(p, "target_body"), cmd, "target")?;
+            let nearest = corners.iter().copied().min_by(|a, b| a.dist(onto).total_cmp(&b.dist(onto))).unwrap_or(onto);
+            let d = onto - nearest;
+            return vertices_feature(s, p, cmd, body, corners, Vec::new(), Some(Dir(d)), Vec::new());
+        }
+        if given("offset") {
+            let d = p.get("offset").and_then(vec3).ok_or_else(|| bad(cmd, "`offset` must be [dx, dy, dz]"))?;
+            return vertices_feature(s, p, cmd, body, corners, Vec::new(), Some(Dir(d)), Vec::new());
+        }
+        let m = matrix_rows(p.get("matrix").unwrap_or(&Value::Null), cmd)?;
+        return vertices_feature(s, p, cmd, body, corners, Vec::new(), None, m);
+    };
+    vertices_feature(s, p, cmd, body, corners, to, None, Vec::new())
+}
+
+/// Add the Move Vertices feature: each corner stored by the faces around it.
+#[allow(clippy::too_many_arguments)]
+fn vertices_feature(
+    s: &mut Session,
+    p: &Value,
+    cmd: &str,
+    body: String,
+    corners: Vec<Vec3>,
+    to: Vec<Vec3>,
+    offset: Option<Dir>,
+    matrix: Vec<f64>,
+) -> Result<Value> {
+    if offset.is_some_and(|d| d.0 == Vec3::ZERO) {
+        return Err(bad(cmd, "the offset is zero: the corners are already there"));
+    }
+    let st = s.model.state();
+    let b = st.body(&body).ok_or_else(|| bad(cmd, format!("no body `{body}`")))?;
+    let mut corner_faces = Vec::new();
+    let mut face_counts = Vec::with_capacity(corners.len());
+    for c in &corners {
+        let faces = solidcraft_doc::kernel::corner_faces(&b.body, *c).map_err(|e| bad(cmd, e.to_string()))?;
+        face_counts.push(u32::try_from(faces.len()).unwrap_or(0));
+        corner_faces.extend(faces.into_iter().map(FacePick));
+    }
+    add_feature(
+        s,
+        p,
+        FeatureKind::MoveVertices {
+            corners: corners.into_iter().map(Position).collect(),
+            corner_faces,
+            face_counts,
+            to: to.into_iter().map(Position).collect(),
+            offset,
+            matrix,
+            body: Some(BodyName(body)),
+        },
+    )
+}
+
+fn split_face_line(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.split_face_line";
+    let raw = p.get("face").ok_or_else(|| bad(cmd, "`face` must be a point [x, y, z] on a flat face or a face name"))?;
+    let face = super::face::face_ref(s, raw, str_(p, "body"), cmd)?;
+    let picked = super::face::faces_body(s, p, std::slice::from_ref(raw), &[face]);
+    let from = p.get("from").and_then(vec3).ok_or_else(|| bad(cmd, "`from` must be a point [x, y, z] on the face's boundary"))?;
+    let to = p.get("to").and_then(vec3).ok_or_else(|| bad(cmd, "`to` must be a point [x, y, z] on the face's boundary"))?;
+    if from == to {
+        return Err(bad(cmd, "`from` and `to` are the same point"));
+    }
+    let body = picked.body.clone().map(BodyName);
+    add_face_feature(&picked, s, p, FeatureKind::SplitFaceLine { face: FacePick(face), from: Position(from), to: Position(to), body })
+}
+
+fn clearance_cut(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "solid.clearance_cut";
+    let body = str_(p, "body").ok_or_else(|| bad(cmd, "`body` must name the body to cut"))?.to_string();
+    let by = string_list(cmd, p, "by")?;
+    if by.is_empty() || by.len() > 1000 {
+        return Err(bad(cmd, "`by` must list 1 to 1000 bodies"));
+    }
+    if by.contains(&body) {
+        return Err(bad(cmd, "`by` must not list the body being cut"));
+    }
+    let gap = req_expr(cmd, p, "gap")?;
+    check_expr(s, &gap, Kind::Length, cmd, "gap")?;
+    let value = s.doc.eval(&gap, Kind::Length).map_err(|e| bad(cmd, format!("gap: {e}")))?;
+    if !(value > 0.0) {
+        return Err(bad(cmd, "`gap` must be a positive length"));
+    }
+    // Each body is grown here first, so a gap it cannot take is refused naming it.
+    let st = s.model.state();
+    if st.body(&body).is_none() {
+        return Err(bad(cmd, format!("no body `{body}`")));
+    }
+    for name in &by {
+        let b = st.body(name).ok_or_else(|| bad(cmd, format!("no body `{name}`")))?;
+        if let Err(e) = solidcraft_doc::kernel::offset_tool(&b.body, None, value, None) {
+            return Err(bad(cmd, format!("`{name}` cannot be grown by the {value} mm gap, so it cannot cut a seam: {e}")));
+        }
+    }
+    add_feature(
+        s,
+        p,
+        FeatureKind::Combine {
+            target: body.into(),
+            tools: by.into_iter().map(BodyName).collect(),
+            operation: solidcraft_doc::Operation::Cut,
+            keep_tools: true,
+            offset: Some(gap),
+            offset_edges: solidcraft_doc::OffsetEdges::Sharp,
+            offset_faces: Vec::new(),
+            offset_radius: None,
+        },
+    )
 }
 
 /// What `solid.align` says when `axes` is not three booleans, or when none is true.

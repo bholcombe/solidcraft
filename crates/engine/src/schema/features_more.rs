@@ -10,9 +10,10 @@
 
 use std::borrow::Cow;
 
+use super::features::FeatureResult;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::check::whole;
@@ -416,6 +417,254 @@ pub struct DomeParams {
     /// The body the face is on. Default: found from the face.
     #[serde(default)]
     pub body: Option<String>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+fn vertex_and_target(schema: &mut Schema) {
+    require(schema, "vertex");
+    schema.insert("oneOf".into(), json!([{"required": ["to"]}, {"required": ["offset"]}]));
+}
+
+/// Move one corner of a body whose faces are all flat to a point, or by an offset. The faces
+/// around the corner that stay flat keep their outline; a face that would bend splits in two
+/// through the moved corner. The other corners stay where they are. One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, transform = vertex_and_target)]
+pub struct MoveVertexParams {
+    /// A point at or near the corner to move: the body's nearest corner is taken.
+    #[serde(default)]
+    pub vertex: Option<Point3>,
+    /// Where the corner goes.
+    #[serde(default)]
+    pub to: Option<Point3>,
+    /// How far the corner moves along X, Y and Z, in place of `to`.
+    #[serde(default)]
+    pub offset: Option<Point3>,
+    /// The body the corner is on. Default: the body with the nearest corner.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+fn vertex_and_snap_target(schema: &mut Schema) {
+    require(schema, "vertex");
+    require(schema, "target");
+}
+
+/// Move one corner of a body whose faces are all flat exactly onto another corner, of the same
+/// body or of another one. Move Vertex with its target taken from the second pick. One undo
+/// step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, transform = vertex_and_snap_target)]
+pub struct SnapVertexParams {
+    /// A point at or near the corner to move: the body's nearest corner is taken.
+    #[serde(default)]
+    pub vertex: Option<Point3>,
+    /// A point at or near the corner to move onto: the nearest corner of `target_body`, or of
+    /// any body, is taken.
+    #[serde(default)]
+    pub target: Option<Point3>,
+    /// The body the corner to move is on. Default: the body with the nearest corner.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// The body the target corner is on. Default: the body with the nearest corner.
+    #[serde(default)]
+    pub target_body: Option<String>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+/// Rotate Face's `axis`: a line through `origin` along `dir`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+pub struct RotateFaceAxis {
+    /// A point on the axis.
+    pub origin: Point3,
+    /// The axis's direction; the face turns right-handed about it.
+    pub dir: Point3,
+}
+
+fn face_angle_axis(schema: &mut Schema) {
+    require(schema, "face");
+    require(schema, "angle");
+    schema.insert("oneOf".into(), json!([{"required": ["axis_edge"]}, {"required": ["axis"]}]));
+}
+
+/// Turn a flat face of a body whose faces are all flat about an axis. The faces beside it extend
+/// or trim to meet its new plane and keep their own planes; a turn that would change which faces
+/// meet is refused. One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, transform = face_angle_axis)]
+pub struct RotateFaceParams {
+    /// The face: a point [x, y, z] on it, or a face name from `model.faces`.
+    #[serde(default)]
+    pub face: Option<FaceRef>,
+    /// How far the face turns, right-handed about the axis.
+    #[serde(default)]
+    pub angle: Option<AngleExpr>,
+    /// A point on a straight edge (of the face or of any body), the axis the face turns about.
+    /// Its direction runs from the edge's start to its end.
+    #[serde(default)]
+    pub axis_edge: Option<Point3>,
+    /// The axis as a line, in place of `axis_edge`.
+    #[serde(default)]
+    pub axis: Option<RotateFaceAxis>,
+    /// The body the face is on. Default: found from the face.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+fn distance_required(schema: &mut Schema) {
+    require(schema, "distance");
+}
+
+/// Chamfer edges of a body whose faces are all flat by one distance along both faces of each:
+/// the picked edges, or every edge of the body. It works where convex and concave edges meet and
+/// where any number of chamfered edges meet. Where the distance does not fit at an edge it
+/// shrinks there to the largest that fits, no less than half; an edge where even half does not
+/// fit stays sharp. One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, transform = distance_required)]
+pub struct BevelPlanarParams {
+    /// How far the chamfer reaches along each face from the edge.
+    #[serde(default)]
+    pub distance: Option<LengthExpr>,
+    /// The edges: a point [x, y, z] on each, or {body, index}. Default: every edge of the body.
+    #[serde(default)]
+    pub edges: Option<Vec<Value>>,
+    /// The body. Needed with no edges when there are several bodies.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+/// The distance Bevel Planar gave one edge where the full distance did not fit.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AppliedDistance {
+    /// The edge's middle.
+    pub edge: [f64; 3],
+    /// The distance it got: at least half the one asked for, or 0 where the edge stayed sharp.
+    pub distance: f64,
+}
+
+/// What `solid.bevel_planar` returns: a feature command's reply, with the edges that did not get
+/// the full distance.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct BevelPlanarResult {
+    #[serde(flatten)]
+    pub feature: FeatureResult,
+    /// Each edge that got less than the full distance, with what it got. Left out when every
+    /// edge got the full distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distances_applied: Option<Vec<AppliedDistance>>,
+}
+
+/// One corner and where it goes, for Move Vertices' `moves`.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VertexMove {
+    /// A point at or near the corner.
+    pub vertex: Point3,
+    /// Where it goes.
+    pub to: Point3,
+}
+
+/// Move several corners of a body whose faces are all flat at once: an edge, a face or any
+/// group. Faces that stay flat keep their outline; a face that would bend keeps the part its
+/// still corners span and the rest becomes flat pieces. One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct MoveVerticesParams {
+    /// Each corner and its own target.
+    #[serde(default)]
+    pub moves: Option<Vec<VertexMove>>,
+    /// Points at or near the corners to move, in place of `moves`.
+    #[serde(default)]
+    pub vertices: Option<Vec<Point3>>,
+    /// A point on a straight edge: its two ends move.
+    #[serde(default)]
+    pub edge: Option<Point3>,
+    /// A flat face (a point on it, or a face name): its corners move.
+    #[serde(default)]
+    pub face: Option<FaceRef>,
+    /// With `vertices`, `edge` or `face`: every corner moves by this.
+    #[serde(default)]
+    pub offset: Option<Point3>,
+    /// With `vertices`, `edge` or `face`: every corner moves through this affine map, 3 or 4 rows
+    /// of 4 numbers.
+    #[serde(default)]
+    pub matrix: Option<Vec<Vec<f64>>>,
+    /// With `vertices`, `edge` or `face`: a point at or near a corner of any body. The picked
+    /// corner nearest it lands on it; the others move with it.
+    #[serde(default)]
+    pub target: Option<Point3>,
+    /// The body the target corner is on. Default: the body with the nearest corner.
+    #[serde(default)]
+    pub target_body: Option<String>,
+    /// The body the corners are on. Default: the body with the nearest corner.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+fn face_from_to(schema: &mut Schema) {
+    require(schema, "face");
+    require(schema, "from");
+    require(schema, "to");
+}
+
+/// Split a flat face of a body whose faces are all flat along the straight line between two
+/// points on its outer boundary, each snapped to the nearest boundary point (onto a corner when
+/// near one). The two pieces keep the face's plane, so Move Vertices can then fold the crease.
+/// One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, transform = face_from_to)]
+pub struct SplitFaceLineParams {
+    /// The face: a point [x, y, z] on it, or a face name from `model.faces`.
+    #[serde(default)]
+    pub face: Option<FaceRef>,
+    /// Where the line starts, on or near the face's boundary.
+    #[serde(default)]
+    pub from: Option<Point3>,
+    /// Where the line ends, on or near the face's boundary.
+    #[serde(default)]
+    pub to: Option<Point3>,
+    /// The body the face is on. Default: found from the face.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(flatten, deserialize_with = "feature_common")]
+    pub common: FeatureCommon,
+}
+
+fn body_by_gap(schema: &mut Schema) {
+    require(schema, "body");
+    require(schema, "by");
+    require(schema, "gap");
+}
+
+/// Cut a body by other bodies grown outward by a gap, so the cut leaves a seam that wide: how an
+/// inner part gives way to the outer parts over it. The other bodies stay as they are. Refused,
+/// naming the body, when one cannot be grown by the gap. Recorded as a Combine cut with an
+/// offset. One undo step.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields, transform = body_by_gap)]
+pub struct ClearanceCutParams {
+    /// The body to cut.
+    #[serde(default)]
+    pub body: Option<String>,
+    /// The bodies that cut it, grown by `gap` first. They are kept.
+    #[serde(default)]
+    pub by: Option<Vec<String>>,
+    /// How far each body in `by` grows along its faces' outward normals before it cuts.
+    #[serde(default)]
+    pub gap: Option<LengthExpr>,
     #[serde(flatten, deserialize_with = "feature_common")]
     pub common: FeatureCommon,
 }

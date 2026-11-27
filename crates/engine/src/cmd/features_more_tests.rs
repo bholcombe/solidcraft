@@ -1787,6 +1787,407 @@ fn replace_face_align_remove() {
     assert_eq!(measure(&mut s)["body_count"], 1);
 }
 
+/// The corner of body `name` nearest `at`, and how far it is.
+fn corner(s: &Session, name: &str, at: [f64; 3]) -> (solidcore_record::Vec3, f64) {
+    let st = s.model.state();
+    let b = st.body(name).unwrap_or_else(|| panic!("no body {name}"));
+    solidcraft_kernel::nearest_corner(&b.body, solidcore_record::Vec3::new(at[0], at[1], at[2])).unwrap()
+}
+
+#[test]
+fn move_vertex_moves_one_corner_and_splits_the_face_that_bends() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    // Picked near the corner, not on it: the nearest corner is taken.
+    run(&mut s, "solid.move_vertex", json!({"vertex": [9.6, 9.7, 10], "to": [10, 10, 15]}));
+    // The box and the tetrahedron over half the top: 1000 + 50 * 5 / 3.
+    assert!(rel(body_volume(&s, "A"), 1000.0 + 250.0 / 3.0) < 1e-9, "{}", body_volume(&s, "A"));
+    assert!(corner(&s, "A", [10.0, 10.0, 15.0]).1 < 1e-9);
+    // The other top corners stay where they were.
+    for c in [[0.0, 0.0, 10.0], [10.0, 0.0, 10.0], [0.0, 10.0, 10.0]] {
+        assert!(corner(&s, "A", c).1 < 1e-9, "{c:?}");
+    }
+    assert_eq!(s.model.state().body("A").unwrap().body.face_count(), 7);
+    // An offset, a second time: on the corner where the first move left it.
+    run(&mut s, "solid.move_vertex", json!({"vertex": [10, 10, 15], "offset": [0, 0, -2]}));
+    assert!(corner(&s, "A", [10.0, 10.0, 13.0]).1 < 1e-9);
+    // The design replays from its saved form.
+    let mut loaded = Session { doc: solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap().into(), ..Default::default() };
+    loaded.refresh();
+    assert!(loaded.model.results.iter().all(|f| f.error.is_none()), "{:?}", loaded.model.results);
+    assert!(corner(&loaded, "A", [10.0, 10.0, 13.0]).1 < 1e-9);
+}
+
+#[test]
+fn move_vertex_lands_exactly_on_a_turned_body() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    run(&mut s, "solid.move", json!({"bodies": ["A"], "axis": [0, 0, 1], "angle": "45 deg"}));
+    let (c, _) = corner(&s, "A", [0.0, 14.2, 10.0]);
+    let target = [c.x + 1.0, c.y - 2.0, c.z + 3.0];
+    run(&mut s, "solid.move_vertex", json!({"vertex": [c.x, c.y, c.z], "to": target, "body": "A"}));
+    assert!(corner(&s, "A", target).1 < 1e-9, "{:?}", corner(&s, "A", target));
+    assert!(s.model.results.iter().all(|f| f.error.is_none()));
+}
+
+#[test]
+fn move_vertex_works_on_a_mirrored_copy_and_a_chamfered_body() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [5, 0, 0], "body_name": "A"}));
+    run(&mut s, "solid.mirror", json!({"bodies": ["A"], "plane": "YZ"}));
+    let copy = s.model.state().bodies.iter().map(|b| b.name.clone()).find(|n| n != "A").unwrap();
+    // The copy's corner at (-15, 10, 10) up by 5: only the copy changes.
+    run(&mut s, "solid.move_vertex", json!({"vertex": [-15, 10, 10], "to": [-15, 10, 15], "body": copy}));
+    assert!(rel(body_volume(&s, &copy), 1000.0 + 250.0 / 3.0) < 1e-9, "{}", body_volume(&s, &copy));
+    assert!(rel(body_volume(&s, "A"), 1000.0) < 1e-9);
+    // A chamfered box: its faces are all flat, so a corner of the chamfer moves too.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    run(&mut s, "solid.chamfer", json!({"edges": [[5, 10, 10]], "distance": 2}));
+    let before = body_volume(&s, "A");
+    // The chamfer's corner at (0, 8, 10) out along -x by 1: the left face bends and splits.
+    run(&mut s, "solid.move_vertex", json!({"vertex": [0, 8, 10], "offset": [-1, 0, 0]}));
+    assert!(corner(&s, "A", [-1.0, 8.0, 10.0]).1 < 1e-9);
+    assert!(body_volume(&s, "A") > before);
+}
+
+#[test]
+fn move_vertex_refuses_curved_bodies_and_moves_that_cross_the_solid() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    let e = s.execute("solid.move_vertex", &json!({"vertex": [10, 10, 10], "to": [-5, -5, -5]})).unwrap_err().to_string();
+    assert!(e.contains("cross itself") || e.contains("fold") || e.contains("inside out"), "{e}");
+    let e = s.execute("solid.move_vertex", &json!({"vertex": [10, 10, 10], "to": [10, 10, 0]})).unwrap_err().to_string();
+    assert!(e.contains("collapses"), "{e}");
+    // The failed calls left the design as it was.
+    assert!(rel(body_volume(&s, "A"), 1000.0) < 1e-12);
+    run(&mut s, "solid.fillet", json!({"edges": [[5, 0, 10]], "radius": 2}));
+    let e = s.execute("solid.move_vertex", &json!({"vertex": [10, 10, 10], "offset": [0, 0, 1]})).unwrap_err().to_string();
+    assert!(e.contains("all flat"), "{e}");
+    let e = s.execute("solid.move_vertex", &json!({"vertex": [10, 10, 10], "to": [1, 2, 3], "offset": [0, 0, 1]})).unwrap_err().to_string();
+    assert!(e.contains("not both"), "{e}");
+}
+
+#[test]
+fn snap_vertex_puts_a_corner_on_a_corner_of_another_body() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [20, 0, 0], "body_name": "B"}));
+    run(&mut s, "solid.snap_vertex", json!({"vertex": [10, 10, 10], "body": "A", "target": [20.3, 0.2, 9.9], "target_body": "B"}));
+    assert!(corner(&s, "A", [20.0, 0.0, 10.0]).1 < 1e-9);
+    assert!(rel(body_volume(&s, "B"), 1000.0) < 1e-12);
+}
+
+#[test]
+fn rotate_face_tilts_a_face_and_the_faces_beside_it_follow() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    // The top about its back edge (y = 10), outward: the front edge rises by 10 tan 30°.
+    run(&mut s, "solid.rotate_face", json!({"face": [5, 5, 10], "axis_edge": [5, 10, 10], "angle": "30 deg"}));
+    let rise = 10.0 * 30f64.to_radians().tan();
+    assert!(rel(body_volume(&s, "A"), 1000.0 + 50.0 * rise) < 1e-9, "{}", body_volume(&s, "A"));
+    assert!(corner(&s, "A", [0.0, 0.0, 10.0 + rise]).1 < 1e-9);
+    assert_eq!(s.model.state().body("A").unwrap().body.face_count(), 6);
+    // An axis as a line, inward: the right face leans in at the top by 10 tan 20°.
+    let mut t = Session::default();
+    run(&mut t, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    run(&mut t, "solid.rotate_face", json!({"face": [10, 5, 5], "axis": {"origin": [10, 0, 0], "dir": [0, 1, 0]}, "angle": -20}));
+    let lean = 10.0 * 20f64.to_radians().tan();
+    assert!(rel(body_volume(&t, "A"), 1000.0 - 50.0 * lean) < 1e-9, "{}", body_volume(&t, "A"));
+    assert!(corner(&t, "A", [10.0 - lean, 0.0, 10.0]).1 < 1e-9);
+    // A turn that would flip the side edges over is refused.
+    let mut u = Session::default();
+    run(&mut u, "solid.box", json!({"length": 10, "width": 10, "height": 2, "body_name": "A"}));
+    let e = u.execute("solid.rotate_face", &json!({"face": [5, 5, 2], "axis_edge": [5, 10, 2], "angle": -60})).unwrap_err().to_string();
+    assert!(e.contains("too large"), "{e}");
+}
+
+#[test]
+fn move_vertex_follows_its_corner_when_an_earlier_dimension_changes() {
+    // Audit: a corner saved as a point failed with "no corner" once the box grew.
+    let mut s = Session::default();
+    let bx = run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}))["feature"].as_u64().unwrap();
+    run(&mut s, "solid.move_vertex", json!({"vertex": [10, 10, 10], "offset": [0, 0, 5]}));
+    run(&mut s, "timeline.edit", json!({"feature": bx, "set": {"height": "12"}}));
+    assert!(s.model.results.iter().all(|f| f.error.is_none()), "{:?}", s.model.results);
+    // The corner now at (10, 10, 12) went up by 5: the box and a tetrahedron over half the top.
+    assert!(corner(&s, "A", [10.0, 10.0, 17.0]).1 < 1e-9, "{:?}", corner(&s, "A", [10.0, 10.0, 17.0]));
+    assert!(rel(body_volume(&s, "A"), 1200.0 + 250.0 / 3.0) < 1e-9, "{}", body_volume(&s, "A"));
+    // A snap onto a corner of another body follows that corner too.
+    let mut t = Session::default();
+    run(&mut t, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    let b = run(&mut t, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [20, 0, 0], "body_name": "B"}))["feature"]
+        .as_u64()
+        .unwrap();
+    run(&mut t, "solid.snap_vertex", json!({"vertex": [10, 10, 10], "body": "A", "target": [20, 0, 10], "target_body": "B"}));
+    run(&mut t, "timeline.edit", json!({"feature": b, "set": {"height": "14"}}));
+    assert!(t.model.results.iter().all(|f| f.error.is_none()), "{:?}", t.model.results);
+    assert!(corner(&t, "A", [20.0, 0.0, 14.0]).1 < 1e-9);
+}
+
+#[test]
+fn rotate_face_follows_its_edge_when_an_earlier_dimension_changes() {
+    let mut s = Session::default();
+    let bx = run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}))["feature"].as_u64().unwrap();
+    run(&mut s, "solid.rotate_face", json!({"face": [5, 5, 10], "axis_edge": [5, 10, 10], "angle": "30 deg"}));
+    run(&mut s, "timeline.edit", json!({"feature": bx, "set": {"height": "12"}}));
+    assert!(s.model.results.iter().all(|f| f.error.is_none()), "{:?}", s.model.results);
+    let rise = 10.0 * 30f64.to_radians().tan();
+    // Still about the back edge, now at z = 12, still outward.
+    assert!(corner(&s, "A", [0.0, 0.0, 12.0 + rise]).1 < 1e-9);
+    assert!(rel(body_volume(&s, "A"), 1200.0 + 50.0 * rise) < 1e-9, "{}", body_volume(&s, "A"));
+}
+
+#[test]
+fn snap_vertex_onto_a_corner_of_the_same_body_is_refused() {
+    // Audit: an L prism's corner (20, 10, 10) snapped onto its own corner (0, 20, 0).
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 10, "height": 10, "body_name": "L"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [0, 10, 0], "operation": "join", "targets": ["L"]}));
+    let before = body_volume(&s, "L");
+    let e = s.execute("solid.snap_vertex", &json!({"vertex": [20, 10, 10], "target": [0, 20, 0], "body": "L", "target_body": "L"}));
+    assert!(e.is_err(), "{e:?}");
+    assert!(rel(body_volume(&s, "L"), before) < 1e-12);
+}
+
+#[test]
+fn rotate_face_about_an_axis_through_its_middle_is_right_handed() {
+    // Audit: the side that rose swapped when the axis moved by a billionth across the middle.
+    for y in [5.0, 5.000_000_001] {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+        run(&mut s, "solid.rotate_face", json!({"face": [5, 5, 10], "axis": {"origin": [0, y, 10], "dir": [1, 0, 0]}, "angle": "10 deg"}));
+        // Right-handed about +x: the back corner rises, the front one drops.
+        assert!(corner(&s, "A", [0.0, 10.0, 10.9]).1 < 0.1, "{y}");
+        assert!(corner(&s, "A", [0.0, 0.0, 9.1]).1 < 0.1, "{y}");
+    }
+    // Close to 90 degrees the face would run off along the sides: refused.
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    let e = s.execute("solid.rotate_face", &json!({"face": [5, 5, 10], "axis": {"origin": [0, 10, 10], "dir": [1, 0, 0]}, "angle": "89.99999 deg"}));
+    assert!(e.is_err(), "{e:?}");
+}
+
+#[test]
+fn move_vertex_refuses_a_hole_corner_moved_out_of_its_hole() {
+    // Audit: a 30 x 30 x 10 plate with a hole from 10 to 20; (10, 20, 10) to (25, 5, 10).
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 30, "width": 30, "height": 10, "body_name": "P"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [10, 10, 0], "operation": "cut", "targets": ["P"]}));
+    assert!(rel(body_volume(&s, "P"), 8000.0) < 1e-12);
+    let e = s.execute("solid.move_vertex", &json!({"vertex": [10, 20, 10], "to": [25, 5, 10], "body": "P"}));
+    assert!(e.is_err(), "{e:?}");
+    assert!(rel(body_volume(&s, "P"), 8000.0) < 1e-12);
+}
+
+#[test]
+fn move_vertex_works_after_a_chamfer_and_by_face_name() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    run(&mut s, "solid.move_vertex", json!({"vertex": [10, 10, 10], "offset": [0, 0, 2]}));
+    // A chamfer after the edit, then a corner of the chamfer moved.
+    run(&mut s, "solid.chamfer", json!({"edges": [[5, 0, 10]], "distance": 1}));
+    let before = body_volume(&s, "A");
+    run(&mut s, "solid.move_vertex", json!({"vertex": [0, 1, 10], "offset": [0, 0, 1]}));
+    assert!(body_volume(&s, "A") > before);
+    // A face picked by name turns.
+    let faces = run(&mut s, "model.faces", json!({"body": "A"}));
+    let name = faces["faces"].as_array().unwrap().iter().find(|f| f["plane_normal"][2].as_f64().is_some_and(|z| z < -0.99)).unwrap()["name"].clone();
+    run(&mut s, "solid.rotate_face", json!({"face": name, "axis_edge": [5, 0, 0], "angle": "5 deg"}));
+    assert!(s.model.results.iter().all(|f| f.error.is_none()), "{:?}", s.model.results);
+}
+
+#[test]
+fn bevel_planar_every_edge_of_a_box_replays_from_its_saved_form() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    let out = run(&mut s, "solid.bevel_planar", json!({"distance": 1}));
+    assert!(out.get("distances_applied").is_none(), "{out}");
+    // 6 squares of side 8, 12 strips 8 long and sqrt 2 wide, 8 corner triangles of side sqrt 2:
+    // by faces about the middle, 640 + 288 + 52 / 3.
+    assert!(rel(body_volume(&s, "A"), 928.0 + 52.0 / 3.0) < 1e-9, "{}", body_volume(&s, "A"));
+    assert_eq!(s.model.state().body("A").unwrap().body.face_count(), 26);
+    let mut loaded = Session { doc: solidcraft_doc::Document::from_json(&s.doc.to_json()).unwrap().into(), ..Default::default() };
+    loaded.refresh();
+    assert!(loaded.model.results.iter().all(|f| f.error.is_none()), "{:?}", loaded.model.results);
+    assert!(rel(body_volume(&loaded, "A"), 928.0 + 52.0 / 3.0) < 1e-9);
+}
+
+#[test]
+fn bevel_planar_chamfers_a_concave_edge_and_corners_where_convex_and_concave_meet() {
+    let l_prism = || {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 20, "width": 10, "height": 10, "body_name": "L"}));
+        run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [0, 10, 0], "operation": "join", "targets": ["L"]}));
+        s
+    };
+    let mut s = l_prism();
+    assert!(rel(body_volume(&s, "L"), 3000.0) < 1e-12);
+    // The inside corner's upright edge: a chamfer there adds a prism 1 x 1 / 2 x 10.
+    run(&mut s, "solid.bevel_planar", json!({"edges": [[10, 10, 5]], "distance": 1}));
+    assert!(rel(body_volume(&s, "L"), 3005.0) < 1e-9, "{}", body_volume(&s, "L"));
+    // The concave edge and the two convex edges at its top corner, the case the stock chamfer
+    // refuses; then every edge.
+    let mut s = l_prism();
+    let out = run(&mut s, "solid.bevel_planar", json!({"edges": [[10, 10, 5], [15, 10, 10], [10, 15, 10]], "distance": 1}));
+    assert!(out.get("distances_applied").is_none(), "{out}");
+    let mut s = l_prism();
+    run(&mut s, "solid.bevel_planar", json!({"distance": 1, "body": "L"}));
+    // 8 faces, 18 strips and 12 corners.
+    assert_eq!(s.model.state().body("L").unwrap().body.face_count(), 38);
+    assert!(body_volume(&s, "L") < 3000.0 && body_volume(&s, "L") > 2900.0);
+}
+
+#[test]
+fn bevel_planar_handles_four_edge_corners_after_a_vertex_move_and_a_second_pass() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    // The top splits; the corners at the ends of its crease now have four edges each.
+    run(&mut s, "solid.move_vertex", json!({"vertex": [10, 10, 10], "to": [10, 10, 15]}));
+    let before = body_volume(&s, "A");
+    let out = run(&mut s, "solid.bevel_planar", json!({"distance": 0.5}));
+    assert!(out.get("distances_applied").is_none(), "{out}");
+    assert!(body_volume(&s, "A") < before);
+    // A second pass next to the first: the first pass's strips are sqrt 2 / 2 wide, too narrow
+    // for 0.5 on both their edges, so those edges get less (never below half) or stay sharp.
+    let out = run(&mut s, "solid.bevel_planar", json!({"distance": 0.5}));
+    let applied = out["distances_applied"].as_array().unwrap();
+    assert!(!applied.is_empty());
+    assert!(applied.iter().all(|a| a["distance"].as_f64().is_some_and(|d| d == 0.0 || (0.25..0.5).contains(&d))), "{out}");
+    assert!(out["warning"].as_str().is_some_and(|w| w.contains("did not fit")), "{out}");
+    // After the stock chamfer, too.
+    let mut t = Session::default();
+    run(&mut t, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    run(&mut t, "solid.chamfer", json!({"edges": [[5, 0, 10]], "distance": 1}));
+    run(&mut t, "solid.bevel_planar", json!({"distance": 1}));
+    assert!(t.model.results.iter().all(|f| f.error.is_none()), "{:?}", t.model.results);
+}
+
+#[test]
+fn bevel_planar_follows_its_edges_when_an_earlier_dimension_changes() {
+    let mut s = Session::default();
+    let bx = run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}))["feature"].as_u64().unwrap();
+    run(&mut s, "solid.bevel_planar", json!({"edges": [[5, 0, 10]], "distance": 2}));
+    assert!(rel(body_volume(&s, "A"), 980.0) < 1e-9);
+    run(&mut s, "timeline.edit", json!({"feature": bx, "set": {"height": "12"}}));
+    assert!(s.model.results.iter().all(|f| f.error.is_none()), "{:?}", s.model.results);
+    assert!(rel(body_volume(&s, "A"), 1180.0) < 1e-9, "{}", body_volume(&s, "A"));
+}
+
+#[test]
+fn bevel_planar_refuses_curved_bodies_and_an_unnamed_body() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    run(&mut s, "solid.fillet", json!({"edges": [[5, 0, 10]], "radius": 2}));
+    let e = s.execute("solid.bevel_planar", &json!({"distance": 1})).unwrap_err().to_string();
+    assert!(e.contains("all flat"), "{e}");
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [20, 0, 0], "body_name": "B"}));
+    let e = s.execute("solid.bevel_planar", &json!({"distance": 1})).unwrap_err().to_string();
+    assert!(e.contains("body"), "{e}");
+    let e = s.execute("solid.bevel_planar", &json!({"distance": 0, "body": "B"})).unwrap_err().to_string();
+    assert!(e.contains("positive"), "{e}");
+    let e = s.execute("solid.bevel_planar", &json!({"distance": 30, "body": "B"})).unwrap_err().to_string();
+    assert!(e.contains("fit"), "{e}");
+}
+
+#[test]
+fn move_vertices_moves_an_edge_a_face_and_a_tilted_group() {
+    let boxed = || {
+        let mut s = Session::default();
+        run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+        s
+    };
+    // The top front edge up by 5: the top tilts and every face stays flat; a wedge 10 x 10 x 5 / 2
+    // more.
+    let mut s = boxed();
+    run(&mut s, "solid.move_vertices", json!({"edge": [5, 0, 10], "offset": [0, 0, 5]}));
+    assert!(rel(body_volume(&s, "A"), 1250.0) < 1e-9, "{}", body_volume(&s, "A"));
+    assert_eq!(s.model.state().body("A").unwrap().body.face_count(), 6);
+    // The top face out by 3.
+    let mut s = boxed();
+    run(&mut s, "solid.move_vertices", json!({"face": [5, 5, 10], "offset": [0, 0, 3]}));
+    assert!(rel(body_volume(&s, "A"), 1300.0) < 1e-9);
+    // The top's corners turned by 0.1 rad, right-handed about its back edge (y = 10, z = 10,
+    // along +x): the front top corners go to (10 - 10 cos a, 10 - 10 sin a) in y and z, so the
+    // cross-section (0, 0), (10, 0), (10, 10), that corner is 50 + 50 (cos a - sin a) and the
+    // volume ten times that.
+    let mut s = boxed();
+    let (sn, cs) = (0.1f64.sin(), 0.1f64.cos());
+    let m = json!([[1, 0, 0, 0], [0, cs, -sn, 10.0 - 10.0 * cs + 10.0 * sn], [0, sn, cs, 10.0 - 10.0 * sn - 10.0 * cs]]);
+    run(&mut s, "solid.move_vertices", json!({"face": [5, 5, 10], "matrix": m}));
+    assert!(rel(body_volume(&s, "A"), 500.0 + 500.0 * (cs - sn)) < 1e-9, "{}", body_volume(&s, "A"));
+    // Each corner to its own point.
+    let mut s = boxed();
+    run(&mut s, "solid.move_vertices", json!({"moves": [{"vertex": [0, 0, 10], "to": [0, 0, 15]}, {"vertex": [10, 0, 10], "to": [10, 0, 15]}]}));
+    assert!(rel(body_volume(&s, "A"), 1250.0) < 1e-9);
+    // Onto a corner of another body: the picked corner nearest the target lands on it.
+    let mut s = boxed();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [20, 0, 0], "body_name": "B"}));
+    run(&mut s, "solid.move_vertices", json!({"edge": [5, 10, 10], "body": "A", "target": [20, 10, 10], "target_body": "B"}));
+    assert!(corner(&s, "A", [20.0, 10.0, 10.0]).1 < 1e-9);
+    assert!(rel(body_volume(&s, "B"), 1000.0) < 1e-12);
+}
+
+#[test]
+fn move_vertices_follows_its_corners_and_refuses_bad_calls() {
+    let mut s = Session::default();
+    let bx = run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}))["feature"].as_u64().unwrap();
+    run(&mut s, "solid.move_vertices", json!({"face": [5, 5, 10], "offset": [0, 0, 3]}));
+    run(&mut s, "timeline.edit", json!({"feature": bx, "set": {"height": "12"}}));
+    assert!(s.model.results.iter().all(|f| f.error.is_none()), "{:?}", s.model.results);
+    assert!(rel(body_volume(&s, "A"), 1500.0) < 1e-9, "{}", body_volume(&s, "A"));
+    let e = s.execute("solid.move_vertices", &json!({"edge": [5, 0, 15], "face": [5, 5, 15], "offset": [0, 0, 1]})).unwrap_err().to_string();
+    assert!(e.contains("exactly one"), "{e}");
+    let e = s.execute("solid.move_vertices", &json!({"edge": [5, 0, 15]})).unwrap_err().to_string();
+    assert!(e.contains("exactly one"), "{e}");
+    let e = s.execute("solid.move_vertices", &json!({"edge": [5, 0, 15], "matrix": [[1, 0], [0, 1]]})).unwrap_err().to_string();
+    assert!(e.contains("rows"), "{e}");
+    // Through the solid: refused, and the design is unchanged.
+    let e = s.execute("solid.move_vertices", &json!({"face": [5, 5, 15], "offset": [0, 0, -20]}));
+    assert!(e.is_err(), "{e:?}");
+    assert!(rel(body_volume(&s, "A"), 1500.0) < 1e-9);
+}
+
+#[test]
+fn split_face_by_line_makes_a_crease_that_folds_into_a_ridge() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    // The points snap to the boundary.
+    run(&mut s, "solid.split_face_line", json!({"face": [5, 5, 10], "from": [5, 0.0004, 10], "to": [5, 10, 10]}));
+    assert_eq!(s.model.state().body("A").unwrap().body.face_count(), 7);
+    assert!(rel(body_volume(&s, "A"), 1000.0) < 1e-12);
+    // The crease up by 2: a ridge prism 10 wide, 2 tall and 10 long on top.
+    run(&mut s, "solid.move_vertices", json!({"edge": [5, 5, 10], "offset": [0, 0, 2]}));
+    assert!(rel(body_volume(&s, "A"), 1100.0) < 1e-9, "{}", body_volume(&s, "A"));
+    // Corner to corner on a fresh box.
+    let mut t = Session::default();
+    run(&mut t, "solid.box", json!({"length": 10, "width": 10, "height": 10, "body_name": "A"}));
+    run(&mut t, "solid.split_face_line", json!({"face": [5, 5, 10], "from": [0, 0, 10], "to": [10, 10, 10]}));
+    assert_eq!(t.model.state().body("A").unwrap().body.face_count(), 7);
+    let e = t.execute("solid.split_face_line", &json!({"face": [5, 5, 0], "from": [0, 0, 0], "to": [10, 0, 0]})).unwrap_err().to_string();
+    assert!(e.contains("one side") || e.contains("two ends"), "{e}");
+    let e = t.execute("solid.split_face_line", &json!({"face": [5, 5, 0], "from": [3, 3, 0], "to": [3, 3, 0]})).unwrap_err().to_string();
+    assert!(e.contains("same point"), "{e}");
+}
+
+#[test]
+fn clearance_cut_leaves_a_seam_and_keeps_the_cutting_bodies() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 20, "width": 20, "height": 10, "body_name": "Inner"}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [5, 5, 5], "body_name": "Outer"}));
+    run(&mut s, "solid.clearance_cut", json!({"body": "Inner", "by": ["Outer"], "gap": 0.5}));
+    // Outer grown by 0.5 spans 4.5 to 15.5 in x and y and from z = 4.5 up: inside Inner it takes
+    // 11 x 11 x 5.5 = 665.5.
+    assert!(rel(body_volume(&s, "Inner"), 4000.0 - 665.5) < 1e-9, "{}", body_volume(&s, "Inner"));
+    assert!(rel(body_volume(&s, "Outer"), 1000.0) < 1e-12);
+    let e = s.execute("solid.clearance_cut", &json!({"body": "Inner", "by": ["Outer"], "gap": 0})).unwrap_err().to_string();
+    assert!(e.contains("positive"), "{e}");
+    let e = s.execute("solid.clearance_cut", &json!({"body": "Inner", "by": ["Inner"], "gap": 1})).unwrap_err().to_string();
+    assert!(e.contains("must not list"), "{e}");
+    let e = s.execute("solid.clearance_cut", &json!({"body": "Inner", "by": ["Nope"], "gap": 1})).unwrap_err().to_string();
+    assert!(e.contains("Nope"), "{e}");
+}
+
 #[test]
 fn align_can_keep_the_offset_to_chosen_axes() {
     let aligned = |axes: Option<Value>| {

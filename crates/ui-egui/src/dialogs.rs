@@ -397,6 +397,38 @@ crate::dialog_descriptor::dialog_descriptors! {
             /// Move planar faces onto a target plane or face.
             DeleteFaces,
             ReplaceFace,
+            /// Move one corner of a body whose faces are all flat: by an offset, or onto a picked
+            /// corner (Snap Vertex asks for that pick).
+            MoveVertex {
+                snap: bool,
+                x: String,
+                y: String,
+                z: String,
+            },
+            /// Turn a flat face about a straight edge.
+            RotateFace {
+                angle: String,
+            },
+            /// Chamfer picked edges, or every edge of a picked body, of a body whose faces are
+            /// all flat.
+            BevelPlanar {
+                distance: String,
+            },
+            /// Move corners, an edge or a face of a body whose faces are all flat: by an offset,
+            /// or so that the nearest picked corner lands on a target corner. `mode`: 0 corners,
+            /// 1 an edge, 2 a face.
+            MoveVertices {
+                mode: usize,
+                x: String,
+                y: String,
+                z: String,
+            },
+            /// Split a flat face along the line between two picked points on its boundary.
+            SplitFaceLine,
+            /// Cut a body by others grown by a gap.
+            ClearanceCut {
+                gap: String,
+            },
             /// Boundary Fill: the cells the tool bodies make (a point inside, a description, filled
             /// or not), found again when the tools change.
             BoundaryFill {
@@ -576,6 +608,10 @@ crate::dialog_descriptor::dialog_descriptors! {
             PartSize(crate::dialogs_part_size::Resize),
             /// Insert Pulley: a timing-belt pulley (`dialogs_pulley`).
             Pulley(crate::dialogs_pulley::Pulley),
+            /// Capture View: a picture of the model at a known scale (`dialogs_views`).
+            CaptureView(crate::dialogs_views::Capture),
+            /// Solid from Views and Compare Views: reference pictures (`dialogs_views`).
+            RefViews(crate::dialogs_views::Views),
             /// Edit Text: a sketch text's content and placement (`sketch_text`).
             Text(Box<crate::sketch_text::Tx>),
             TextMove(crate::sketch_text_move::TextMove),
@@ -1182,6 +1218,33 @@ impl Dialog {
                 vec![SelInput::new("Faces", PLANAR_FACES, true), SelInput::new("Target", PLANES | PLANAR_FACES, false)],
             ),
             "face.delete" => Dialog::new(Kind::DeleteFaces, vec![SelInput::new("Faces", FACES, true)]),
+            "solid.move_vertex" | "solid.snap_vertex" => Dialog::new(
+                Kind::MoveVertex { snap: id == "solid.snap_vertex", x: String::new(), y: String::new(), z: String::new() },
+                vec![SelInput::new("ui.corner", CORNER_PICKS, false), SelInput::new("Target", CORNER_PICKS, false)],
+            ),
+            "solid.rotate_face" => Dialog::new(
+                Kind::RotateFace { angle: String::new() },
+                vec![SelInput::new("Face", PLANAR_FACES, false), SelInput::new("ui.axis", EDGES, false)],
+            ),
+            "solid.move_vertices" => Dialog::new(
+                Kind::MoveVertices { mode: 1, x: String::new(), y: String::new(), z: String::new() },
+                vec![SelInput::new("ui.move_vertices_what", EDGES, false), SelInput::new("Target", CORNER_PICKS, false)],
+            ),
+            "solid.split_face_line" => Dialog::new(
+                Kind::SplitFaceLine,
+                vec![
+                    SelInput::new("Face", PLANAR_FACES, false),
+                    SelInput::new("ui.split_line_from", CORNER_PICKS, false),
+                    SelInput::new("ui.split_line_to", CORNER_PICKS, false),
+                ],
+            ),
+            "solid.clearance_cut" => Dialog::new(
+                Kind::ClearanceCut { gap: String::new() },
+                vec![SelInput::new("Body", BODIES, false), SelInput::new("ui.clearance_cut_by", BODIES, true)],
+            ),
+            "solid.bevel_planar" => {
+                Dialog::new(Kind::BevelPlanar { distance: String::new() }, vec![SelInput::new("ui.bevel_edges", EDGES | BODIES, true)])
+            }
             "solid.boundary_fill" => {
                 Dialog::new(Kind::BoundaryFill { operation: 0, cells: Vec::new(), of: Vec::new() }, vec![SelInput::new("Tools", FILL_TOOLS, true)])
             }
@@ -1408,6 +1471,7 @@ impl Dialog {
                     .or_else(|| crate::dialogs_parts::start(app, id))
                     .or_else(|| crate::dialogs_part_size::start(app, id))
                     .or_else(|| crate::dialogs_pulley::start(app, id))
+                    .or_else(|| crate::dialogs_views::start(app, id))
                     .or_else(|| crate::sketch_text::start(app, id))
                     .or_else(|| crate::sketch_text_move::start(app, id))
                     .or_else(|| crate::sketch_modify_ui::start(app, id))?;
@@ -1833,6 +1897,9 @@ impl Dialog {
             Kind::Scale { per_axis: true, .. } => return None,
             Kind::Scale { factor, .. } => ("Scale", ValueKind::Unitless, factor),
             Kind::OffsetFaces { distance } => ("Distance", ValueKind::Length, distance),
+            Kind::RotateFace { angle } => ("Angle", ValueKind::Angle, angle),
+            Kind::BevelPlanar { distance } => ("Distance", ValueKind::Length, distance),
+            Kind::ClearanceCut { gap } => ("Gap", ValueKind::Length, gap),
             Kind::Sheet(k) => return k.primary(&self.inputs),
             Kind::Surface(k) => return k.primary(),
             Kind::Plastic(k) => return k.primary(),
@@ -3497,6 +3564,13 @@ fn title(k: &Kind) -> &'static str {
         Kind::Rib { web: true, .. } => "WEB",
         Kind::ReplaceFace => "REPLACE FACE",
         Kind::DeleteFaces => "DELETE FACE",
+        Kind::MoveVertex { snap: false, .. } => "cmd.solid_move_vertex",
+        Kind::MoveVertex { snap: true, .. } => "cmd.solid_snap_vertex",
+        Kind::RotateFace { .. } => "cmd.solid_rotate_face",
+        Kind::BevelPlanar { .. } => "cmd.solid_bevel_planar",
+        Kind::MoveVertices { .. } => "cmd.solid_move_vertices",
+        Kind::SplitFaceLine => "cmd.solid_split_face_line",
+        Kind::ClearanceCut { .. } => "cmd.solid_clearance_cut",
         Kind::Align { .. } => "ALIGN",
         Kind::BoundaryFill { .. } => "BOUNDARY FILL",
         Kind::Remove => "REMOVE",
@@ -3549,6 +3623,14 @@ fn title(k: &Kind) -> &'static str {
         Kind::Part(_) => "INSERT PART",
         Kind::PartSize(_) => "Change Part Size",
         Kind::Pulley(_) => "ui.pulley.title",
+        Kind::CaptureView(_) => "ui.views.capture_title",
+        Kind::RefViews(k) => {
+            if k.compare {
+                "ui.views.compare_title"
+            } else {
+                "ui.views.from_title"
+            }
+        }
         Kind::Text(_) => "EDIT TEXT",
         Kind::TextMove(_) => "MOVE/COPY TEXT",
         Kind::SketchModify(k) => k.title(),
@@ -5173,6 +5255,7 @@ pub(crate) fn action_labels(kind: &Kind) -> (&'static str, &'static str) {
         Kind::ConfirmDelete { .. } => ("Delete", "Cancel"),
         Kind::SaveMesh(k) => (crate::dialogs_save_mesh::button(k), "Cancel"),
         Kind::UrdfExport(_) => ("Export URDF…", "Cancel"),
+        Kind::CaptureView(_) => ("ui.views.save_png", "Cancel"),
         Kind::ViewDxf { .. } | Kind::Sheet(crate::dialogs_sheet::Sm::ExportDxf { .. }) => ("Export DXF…", "Cancel"),
         _ => ("OK", "Cancel"),
     }
@@ -6735,6 +6818,14 @@ pub(crate) fn run_dialog(app: &mut SolveApp, d: &Dialog) -> Result<(), String> {
     if let Kind::SaveMesh(k) = &d.kind {
         return crate::dialogs_save_mesh::run(app, k, &d.inputs);
     }
+    if let Kind::CaptureView(k) = &d.kind {
+        return crate::dialogs_views::run_capture(app, k);
+    }
+    if let Kind::RefViews(k) = &d.kind
+        && k.compare
+    {
+        return crate::dialogs_views::run_compare(app, k);
+    }
     let multiple_threads = matches!(d.kind, Kind::Thread { .. }) && sels(d, 0).len() > 1;
     if d.previews() || multiple_threads {
         let prepared = DialogComputation::new(app, d)?.compute()?;
@@ -7203,6 +7294,17 @@ fn path_sels(
     match path_body {
         Some(body) => path_edges.iter().filter_map(|p| edge_sel_on(s, Some(body.0.as_str()), p.0)).collect(),
         None => path.iter().map(|id| crate::selection::curve_pick(id, path_sketch.0, s.active_sketch)).collect(),
+    }
+}
+
+/// What Move Vertex and Snap Vertex take as a corner pick: a corner, or an edge or face near one.
+const CORNER_PICKS: Accept = selection::VERTICES | EDGES | FACES;
+
+/// The point a corner, edge or face pick was made at.
+fn pick_point(x: &Sel) -> Option<Vec3> {
+    match x {
+        Sel::Vertex { point, .. } | Sel::Edge { point, .. } | Sel::Face { point, .. } => Some(*point),
+        _ => None,
     }
 }
 
@@ -7832,6 +7934,107 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
                 _ => return Err("pick a plane or planar face".into()),
             }
             ("solid.replace_face", p)
+        }
+        Kind::MoveVertex { snap, x, y, z } => {
+            need(0, "the corner to move")?;
+            let corner = sels(d, 0).first().and_then(pick_point).ok_or("pick a corner, edge or face of a body")?;
+            let mut p = with_single_body(json!({"vertex": pt(corner)}), sels(d, 0));
+            match sels(d, 1).first().and_then(pick_point) {
+                // A target pick: the corner nearest it, on any body.
+                Some(target) => {
+                    p["target"] = pt(target);
+                    ("solid.snap_vertex", p)
+                }
+                None if *snap => return Err("select the corner to move onto first".into()),
+                None => {
+                    let number = |v: &str| -> Result<f64, String> {
+                        let v = v.trim();
+                        if v.is_empty() { Ok(0.0) } else { v.parse::<f64>().map_err(|_| format!("`{v}` is not a number of mm")) }
+                    };
+                    let offset = [number(x)?, number(y)?, number(z)?];
+                    if offset == [0.0; 3] {
+                        return Err("pick a target corner or enter an offset".into());
+                    }
+                    p["offset"] = json!(offset);
+                    ("solid.move_vertex", p)
+                }
+            }
+        }
+        Kind::MoveVertices { mode, x, y, z } => {
+            need(0, "what to move")?;
+            let picks = sels(d, 0);
+            let mut p = match mode {
+                0 => json!({"vertices": picks.iter().filter_map(pick_point).map(pt).collect::<Vec<_>>()}),
+                1 => json!({"edge": pt(picks.first().and_then(pick_point).ok_or("pick a straight edge")?)}),
+                _ => json!({"face": pt(picks.face_points().into_iter().next().ok_or("pick a flat face")?)}),
+            };
+            p = with_single_body(p, picks);
+            match sels(d, 1).first().and_then(pick_point) {
+                Some(target) => p["target"] = pt(target),
+                None => {
+                    let number = |v: &str| -> Result<f64, String> {
+                        let v = v.trim();
+                        if v.is_empty() { Ok(0.0) } else { v.parse::<f64>().map_err(|_| format!("`{v}` is not a number of mm")) }
+                    };
+                    let offset = [number(x)?, number(y)?, number(z)?];
+                    if offset == [0.0; 3] {
+                        return Err("pick a target corner or enter an offset".into());
+                    }
+                    p["offset"] = json!(offset);
+                }
+            }
+            ("solid.move_vertices", p)
+        }
+        Kind::SplitFaceLine => {
+            need(0, "the face to split")?;
+            need(1, "where the line starts")?;
+            need(2, "where the line ends")?;
+            let face = sels(d, 0).face_points().into_iter().next().ok_or("pick a flat face")?;
+            let from = sels(d, 1).first().and_then(pick_point).ok_or("pick a corner or an edge where the line starts")?;
+            let to = sels(d, 2).first().and_then(pick_point).ok_or("pick a corner or an edge where the line ends")?;
+            ("solid.split_face_line", with_single_body(json!({"face": pt(face), "from": pt(from), "to": pt(to)}), sels(d, 0)))
+        }
+        Kind::ClearanceCut { gap } => {
+            need(0, "the body to cut")?;
+            need(1, "the bodies that cut it")?;
+            if gap.trim().is_empty() {
+                return Err("enter the gap".into());
+            }
+            let name = |x: &Sel| if let Sel::Body { name } = x { Some(name.clone()) } else { None };
+            let body = sels(d, 0).iter().find_map(name).ok_or("pick the body to cut")?;
+            let by: Vec<String> = sels(d, 1).iter().filter_map(name).collect();
+            ("solid.clearance_cut", json!({"body": body, "by": by, "gap": gap}))
+        }
+        Kind::BevelPlanar { distance } => {
+            need(0, "edges, or a body to chamfer every edge of")?;
+            if distance.trim().is_empty() {
+                return Err("enter the distance".into());
+            }
+            let picks = sels(d, 0);
+            let body = picks.iter().find_map(|x| if let Sel::Body { name } = x { Some(name.clone()) } else { None });
+            let edges: Vec<Value> = picks.iter().filter_map(|x| if let Sel::Edge { point, .. } = x { Some(pt(*point)) } else { None }).collect();
+            let p = match body {
+                // A picked body: every edge of it.
+                Some(name) if edges.is_empty() => json!({"distance": distance, "body": name}),
+                Some(_) => return Err("pick edges or one body, not both".into()),
+                None => with_single_body(json!({"distance": distance, "edges": edges}), picks),
+            };
+            ("solid.bevel_planar", p)
+        }
+        Kind::RotateFace { angle } => {
+            need(0, "the face to turn")?;
+            if angle.trim().is_empty() {
+                return Err("enter the angle".into());
+            }
+            let face = sels(d, 0).face_points().into_iter().next().ok_or("pick a flat face")?;
+            let mut p = with_single_body(json!({"face": pt(face), "angle": angle}), sels(d, 0));
+            match sels(d, 1).first().and_then(pick_point) {
+                Some(edge) => p["axis_edge"] = pt(edge),
+                // Editing: the saved axis stays (it is in the dialog's extras).
+                None if d.extra.contains_key("axis") => {}
+                None => return Err("select the edge to turn it about first".into()),
+            }
+            ("solid.rotate_face", p)
         }
         Kind::DeleteFaces => {
             need(0, "faces")?;
@@ -8497,6 +8700,8 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
         Kind::Part(k) => return crate::dialogs_parts::commands(app, k, &d.inputs),
         Kind::PartSize(k) => return crate::dialogs_part_size::commands(app, k),
         Kind::Pulley(k) => return crate::dialogs_pulley::commands(app, k),
+        Kind::CaptureView(_) => return Ok(Vec::new()),
+        Kind::RefViews(k) => return crate::dialogs_views::commands(app, k),
         Kind::Text(k) => return crate::sketch_text::commands(app, k),
         Kind::TextMove(k) => return crate::sketch_text_move::commands(app, k),
     };
@@ -8521,6 +8726,10 @@ fn dialog_commands(app: &SolveApp, d: &Dialog) -> Result<Vec<(String, Value)>, S
             // Keep the primitive section in the dialog while a sketch supplies the profile. The
             // dialog has no end cut control to clear one an edited coil kept.
             if coil_profile && matches!(k.as_str(), "diameter" | "section_size" | "section" | "section_position" | "start_angle" | "end_cut") {
+                continue;
+            }
+            // An edited Rotate Face keeps its saved axis only while no edge is picked.
+            if matches!(d.kind, Kind::RotateFace { .. }) && k == "axis" && m.contains_key("axis_edge") {
                 continue;
             }
             m.entry(k.clone()).or_insert_with(|| v.clone());
@@ -10828,6 +11037,77 @@ pub fn for_feature(app: &SolveApp, id: u64, marker: Option<usize>) -> Option<Dia
             if let Some(b) = body {
                 d.extra.insert("body".into(), json!(b));
             }
+            d
+        }
+        FeatureKind::MoveVertex { at, to, offset, target, target_body, body, .. } => {
+            let snap = !target.is_empty();
+            let mut d = start(if snap { "solid.snap_vertex" } else { "solid.move_vertex" })?;
+            let name = body.as_deref().unwrap_or_default().to_string();
+            if let Some(inp) = d.inputs.first_mut() {
+                inp.items = vec![Sel::Vertex { body: name.clone(), point: at.0 }];
+            }
+            if snap && let Some(inp) = d.inputs.get_mut(1) {
+                inp.items = vec![Sel::Vertex { body: target_body.as_deref().map_or(name, str::to_string), point: to.0 }];
+            }
+            if let Kind::MoveVertex { x, y, z, .. } = &mut d.kind {
+                let shift = offset.map_or(to.0 - at.0, |o| o.0);
+                (*x, *y, *z) = (shift.x.to_string(), shift.y.to_string(), shift.z.to_string());
+            }
+            d
+        }
+        FeatureKind::MoveVertices { corners, offset, body, .. } => {
+            let mut d = start("solid.move_vertices")?;
+            let name = body.as_deref().unwrap_or_default().to_string();
+            if let Kind::MoveVertices { mode, x, y, z } = &mut d.kind {
+                *mode = 0;
+                if let Some(o) = offset {
+                    (*x, *y, *z) = (o.0.x.to_string(), o.0.y.to_string(), o.0.z.to_string());
+                }
+            }
+            if let Some(inp) = d.inputs.first_mut() {
+                inp.accept = selection::VERTICES;
+                inp.multi = true;
+                inp.items = corners.iter().map(|c| Sel::Vertex { body: name.clone(), point: c.0 }).collect();
+            }
+            d
+        }
+        FeatureKind::SplitFaceLine { face, from, to, body } => {
+            let mut d = start("solid.split_face_line")?;
+            let name = body.as_deref().unwrap_or_default().to_string();
+            if let Some(inp) = d.inputs.first_mut() {
+                inp.items = body_face_sels(s, body.as_deref(), std::slice::from_ref(face));
+            }
+            for (k, p) in [(1, from), (2, to)] {
+                if let Some(inp) = d.inputs.get_mut(k) {
+                    inp.items = vec![Sel::Vertex { body: name.clone(), point: p.0 }];
+                }
+            }
+            d
+        }
+        FeatureKind::BevelPlanar { edges, distance, body } => {
+            let mut d = start("solid.bevel_planar")?;
+            if let Some(inp) = d.inputs.first_mut() {
+                inp.items = if edges.is_empty() {
+                    body.iter().map(|n| Sel::Body { name: n.to_string() }).collect()
+                } else {
+                    edges.iter().filter_map(|p| edge_sel(s, p.0)).collect()
+                };
+            }
+            if let Kind::BevelPlanar { distance: v } = &mut d.kind {
+                *v = shown_expr(distance, ValueKind::Length);
+            }
+            d
+        }
+        FeatureKind::RotateFace { face, origin, axis, angle, body, .. } => {
+            let mut d = start("solid.rotate_face")?;
+            if let Some(inp) = d.inputs.first_mut() {
+                inp.items = body_face_sels(s, body.as_deref(), std::slice::from_ref(face));
+            }
+            if let Kind::RotateFace { angle: a } = &mut d.kind {
+                *a = shown_expr(angle, ValueKind::Angle);
+            }
+            // The saved axis is kept unless another edge is picked.
+            d.extra.insert("axis".into(), json!({"origin": pt(origin.0), "dir": pt(axis.0)}));
             d
         }
         FeatureKind::DeleteFace { faces, body, heal } => {
