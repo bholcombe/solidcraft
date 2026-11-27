@@ -500,6 +500,18 @@ impl Camera {
             *self = turned;
         }
     }
+    /// A parallel camera at the origin looking along `dir` with `up` as the picture's up (world
+    /// directions; `up` need not be square to `dir`, only not along it), world Z up. `None` when
+    /// `dir` is zero or `up` runs along it, or either is not finite.
+    pub fn looking_along(dir: Vec3, up: Vec3) -> Option<Camera> {
+        if !dir.is_finite() || !up.is_finite() {
+            return None;
+        }
+        let right = dir.cross(up).normalized()?;
+        let back = (dir * -1.0).normalized()?;
+        let base = Camera { target: Vec3::ZERO, fov: 0.0, ..Camera::default() };
+        base.with_frame(right, back).filter(Camera::is_valid)
+    }
     /// The same camera turned so its screen right and back are `right` and `back` (world
     /// directions). Straight up or down the heading is kept and roll carries the turn. `None`
     /// when the frame gives no finite angles.
@@ -1194,6 +1206,26 @@ mod tests {
     /// #21480: a navigator click turns the view the shortest way. The turn's axis keeps its place
     /// on the screen, so from Top, looking from X keeps Y up and swings Z to the side. A view
     /// along an axis squares up to a quarter turn; a slanted one keeps its exact tilt.
+    #[test]
+    fn looking_along_a_direction_gives_that_view_and_up() {
+        let close = |a: Vec3, b: Vec3| (a - b).len() < 1e-9;
+        // Along +Y with Z up: the front view, +X to the right.
+        let front = Camera::looking_along(Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let (r, u, b) = front.basis();
+        assert!(close(r, Vec3::X) && close(u, Vec3::Z) && close(b, Vec3::new(0.0, -1.0, 0.0)), "{r:?} {u:?} {b:?}");
+        assert_eq!(front.fov, 0.0);
+        // Down -Z with +Y up (the top view), and a slanted up that is not square to the direction.
+        let top = Camera::looking_along(Vec3::new(0.0, 0.0, -2.0), Vec3::new(0.0, 1.0, 0.5)).unwrap();
+        let (r, u, _) = top.basis();
+        assert!(close(r, Vec3::X) && close(u, Vec3::Y), "{r:?} {u:?}");
+        // Rolled: along +Y with +X up.
+        let rolled = Camera::looking_along(Vec3::new(0.0, 1.0, 0.0), Vec3::X).unwrap();
+        assert!(close(rolled.basis().1, Vec3::X), "{:?}", rolled.basis());
+        assert!(Camera::looking_along(Vec3::ZERO, Vec3::Z).is_none());
+        assert!(Camera::looking_along(Vec3::Z, Vec3::Z * 3.0).is_none());
+        assert!(Camera::looking_along(Vec3::new(f64::NAN, 0.0, 1.0), Vec3::Y).is_none());
+    }
+
     #[test]
     fn turned_to_turns_the_shortest_way_and_squares_views_along_an_axis() {
         use std::f64::consts::{FRAC_PI_2, PI};

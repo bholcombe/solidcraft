@@ -17506,6 +17506,11 @@ fn eval_feature_kind(
         FeatureKind::Emboss { .. }
         | FeatureKind::Rib { .. }
         | FeatureKind::ReplaceFace { .. }
+        | FeatureKind::MoveVertex { .. }
+        | FeatureKind::RotateFace { .. }
+        | FeatureKind::BevelPlanar { .. }
+        | FeatureKind::MoveVertices { .. }
+        | FeatureKind::SplitFaceLine { .. }
         | FeatureKind::Align { .. }
         | FeatureKind::Remove { .. } => more::eval(doc, vals, f, st, warning),
         FeatureKind::Sketch { plane, sketch } => eval_sketch(doc, vals, f, plane, sketch, st, warning, crate::project::LostNames::Fail),

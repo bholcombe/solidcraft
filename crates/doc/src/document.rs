@@ -1864,6 +1864,93 @@ pub enum FeatureKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         body: Option<BodyName>,
     },
+    /// Move a corner of a body whose faces are all flat. Faces around the corner that stay flat
+    /// keep their outline; a face that would bend splits in two through the moved corner.
+    MoveVertex {
+        /// The corner where it was picked; with `corner`, only which of the corners those faces
+        /// share is meant.
+        at: Position,
+        /// Where the corner goes, when neither `offset` nor `target` says.
+        to: Position,
+        /// A point on each face around the corner (named, so the corner is found again where
+        /// those faces meet after earlier edits). Empty in designs made before: `at` is the corner.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        corner: Vec<FacePick>,
+        /// How far the corner moves, in place of `to`: the move follows the corner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<Dir>,
+        /// A point on each face around the corner to move onto (Snap Vertex), in place of `to`, on
+        /// `target_body`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        target: Vec<FacePick>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_body: Option<BodyName>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<BodyName>,
+    },
+    /// Move several corners of a body whose faces are all flat at once (an edge, a face, a
+    /// group): each to its own point (`to`), all by `offset`, or all through `matrix`. Faces that
+    /// stay flat keep their outline; a face that would bend keeps the part its still corners span
+    /// and the rest becomes flat pieces.
+    MoveVertices {
+        /// The corners where they were picked.
+        corners: Vec<Position>,
+        /// A point on each face around each corner, `face_counts[k]` of them for corner `k`, in
+        /// order (named, so the corners are found again after earlier edits).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        corner_faces: Vec<FacePick>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        face_counts: Vec<u32>,
+        /// One target per corner.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        to: Vec<Position>,
+        /// Every corner moved by this, in place of `to`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<Dir>,
+        /// Every corner moved through this affine map, in place of `to`: 12 numbers, three rows of
+        /// `[a, b, c, d]` each giving `a x + b y + c z + d`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        matrix: Vec<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<BodyName>,
+    },
+    /// Split the flat face at `face` along the straight line from `from` to `to`, each snapped
+    /// to the nearest point of the face's outer boundary: a crease Move Vertices can fold.
+    SplitFaceLine {
+        face: FacePick,
+        from: Position,
+        to: Position,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<BodyName>,
+    },
+    /// Chamfer edges of a body whose faces are all flat by `distance` along both faces of each:
+    /// the picked `edges`, or every edge when there are none. Where the distance does not fit at
+    /// an edge it shrinks there, to no less than half; an edge where even half does not fit stays
+    /// sharp.
+    BevelPlanar {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        edges: Vec<Position>,
+        #[walk(length = "Distance")]
+        distance: Expr,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<BodyName>,
+    },
+    /// Turn the flat face at `face` by `angle`, right-handed about the line through `origin`
+    /// along `axis`; the faces beside it extend or trim to meet its new plane.
+    RotateFace {
+        face: FacePick,
+        origin: Position,
+        axis: Dir,
+        #[walk(angle = "Angle")]
+        angle: Expr,
+        /// A point on each of the two faces along the edge the face turns about (named, so the
+        /// axis follows that edge after earlier edits, run the way `axis` points). Empty: the axis
+        /// is `origin` and `axis`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        axis_faces: Vec<FacePick>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<BodyName>,
+    },
     /// Move bodies so that `from` lands on `to` (and, with normals, the faces meet face to face).
     Align {
         bodies: Vec<BodyName>,
@@ -4284,6 +4371,11 @@ impl FeatureKind {
             FeatureKind::Rib { web: false, .. } => "RibFeature",
             FeatureKind::Rib { .. } => "WebFeature",
             FeatureKind::ReplaceFace { .. } => "ReplaceFaceFeature",
+            FeatureKind::MoveVertex { .. } => "MoveVertexFeature",
+            FeatureKind::RotateFace { .. } => "RotateFaceFeature",
+            FeatureKind::BevelPlanar { .. } => "BevelPlanarFeature",
+            FeatureKind::MoveVertices { .. } => "MoveVerticesFeature",
+            FeatureKind::SplitFaceLine { .. } => "SplitFaceLineFeature",
             FeatureKind::Align { .. } => "AlignFeature",
             FeatureKind::Remove { .. } => "RemoveFeature",
             FeatureKind::Patch { .. } => "PatchFeature",
@@ -4358,6 +4450,11 @@ impl FeatureKind {
             FeatureKind::Emboss { .. } => "emboss",
             FeatureKind::Rib { .. } => "rib",
             FeatureKind::ReplaceFace { .. } => "replace_face",
+            FeatureKind::MoveVertex { .. } => "move_vertex",
+            FeatureKind::RotateFace { .. } => "rotate_face",
+            FeatureKind::BevelPlanar { .. } => "bevel_planar",
+            FeatureKind::MoveVertices { .. } => "move_vertices",
+            FeatureKind::SplitFaceLine { .. } => "split_face_line",
             FeatureKind::Align { .. } => "align",
             FeatureKind::Coil { .. } => "coil",
             FeatureKind::CellGrid { .. } => "cell_grid",
@@ -4481,6 +4578,11 @@ impl FeatureKind {
             "ShaftSplineFeature" => "shaft_spline",
             "RibFeature" | "WebFeature" => "rib",
             "ReplaceFaceFeature" => "replace_face",
+            "MoveVertexFeature" => "move_vertex",
+            "RotateFaceFeature" => "rotate_face",
+            "BevelPlanarFeature" => "bevel_planar",
+            "MoveVerticesFeature" => "move_vertices",
+            "SplitFaceLineFeature" => "split_face_line",
             "AlignFeature" => "align",
             "RemoveFeature" => "remove",
             "PatchFeature" => "patch",
@@ -4583,6 +4685,11 @@ impl FeatureKind {
             FeatureKind::Rib { web: false, .. } => "Rib",
             FeatureKind::Rib { .. } => "Web",
             FeatureKind::ReplaceFace { .. } => "ReplaceFace",
+            FeatureKind::MoveVertex { .. } => "MoveVertex",
+            FeatureKind::RotateFace { .. } => "RotateFace",
+            FeatureKind::BevelPlanar { .. } => "BevelPlanar",
+            FeatureKind::MoveVertices { .. } => "MoveVertices",
+            FeatureKind::SplitFaceLine { .. } => "SplitFaceLine",
             FeatureKind::Align { .. } => "Align",
             FeatureKind::Remove { .. } => "Remove",
             FeatureKind::Patch { .. } => "Patch",

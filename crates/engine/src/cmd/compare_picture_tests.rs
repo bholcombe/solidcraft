@@ -520,3 +520,496 @@ fn an_exif_orientation_is_applied_to_the_reference() {
     assert_eq!(size(&turned), upright, "the tagged file is the same picture as the upright one");
     assert!(upright.1 > upright.0, "{upright:?}");
 }
+
+// ---- view.capture, solid.from_views, inspect.compare_views, canvas.register ----
+
+/// A dark part on a white backdrop where `inside` holds.
+fn dark_on_white(w: usize, h: usize, inside: impl Fn(f64, f64) -> bool) -> Vec<u8> {
+    png(w, h, |x, y| if inside(x as f64 + 0.5, y as f64 + 0.5) { [40, 40, 40] } else { [255, 255, 255] })
+}
+
+/// The picture at `path`, decoded, and how many of its pixels are dark.
+fn dark_pixels(path: &str) -> (u32, u32, usize, image::RgbaImage) {
+    let img = image::open(path).unwrap().to_rgba8();
+    let n = img.pixels().filter(|p| p[0] < 128).count();
+    (img.width(), img.height(), n, img)
+}
+
+fn vec3(v: &Value) -> [f64; 3] {
+    [v[0].as_f64().unwrap(), v[1].as_f64().unwrap(), v[2].as_f64().unwrap()]
+}
+
+fn close3(got: [f64; 3], want: [f64; 3], tol: f64) -> bool {
+    got.iter().zip(want).all(|(g, w)| (g - w).abs() <= tol)
+}
+
+fn volume(s: &mut Session, body: &str) -> f64 {
+    run(s, "inspect.center_of_mass", json!({"bodies": [body]}))["volume"].as_f64().unwrap()
+}
+
+fn capture_path(name: &str) -> String {
+    std::env::temp_dir().join(format!("solidcraft-views-{}-{name}.png", std::process::id())).to_string_lossy().into_owned()
+}
+
+/// A 40 x 30 x 10 box at the origin, front view at 0.5 mm a pixel with no margin: an 80 x 20
+/// picture, every pixel the box, its top-left corner at (0, y, 10) with +X right and +Z up.
+#[test]
+fn a_front_capture_has_a_known_scale_and_corner() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "Plate"}));
+    let path = capture_path("front");
+    let out = run(&mut s, "view.capture", json!({"path": path, "view": "front", "mm_per_px": 0.5, "margin_px": 0, "style": "silhouette"}));
+    assert_eq!((out["width"].as_u64(), out["height"].as_u64()), (Some(80), Some(20)), "{out}");
+    assert_eq!(vec3(&out["right"]), [1.0, 0.0, 0.0], "{out}");
+    assert_eq!(vec3(&out["up"]), [0.0, 0.0, 1.0], "{out}");
+    let o = vec3(&out["origin_world"]);
+    assert!((o[0] - 0.0).abs() < 1e-9 && (o[2] - 10.0).abs() < 1e-9, "{out}");
+    let (w, h, dark, _) = dark_pixels(&path);
+    assert_eq!((w, h, dark), (80, 20, 1600), "every pixel is the box");
+
+    // A margin of 4 pixels: 88 x 28, the box from (4, 4) to (84, 24).
+    let out = run(&mut s, "view.capture", json!({"path": path, "mm_per_px": 0.5, "margin_px": 4, "style": "silhouette"}));
+    let (w, h, dark, img) = dark_pixels(&path);
+    assert_eq!((w, h, dark), (88, 28, 1600), "{out}");
+    assert!(img.get_pixel(4, 4)[0] < 128 && img.get_pixel(3, 4)[0] > 128 && img.get_pixel(83, 23)[0] < 128 && img.get_pixel(84, 23)[0] > 128);
+    let o = vec3(&out["origin_world"]);
+    assert!((o[0] + 2.0).abs() < 1e-9 && (o[2] - 12.0).abs() < 1e-9, "the corner moves out by the margin: {out}");
+
+    // The top view looks down: +X right, +Y up, 80 x 60.
+    let out = run(&mut s, "view.capture", json!({"path": path, "view": "top", "mm_per_px": 0.5, "margin_px": 0, "style": "silhouette"}));
+    assert_eq!(vec3(&out["up"]), [0.0, 1.0, 0.0], "{out}");
+    let o = vec3(&out["origin_world"]);
+    assert!((o[0]).abs() < 1e-9 && (o[1] - 30.0).abs() < 1e-9, "{out}");
+    assert_eq!(dark_pixels(&path).2, 80 * 60);
+
+    // `{dir, up}` along +Y with Z up is the front view.
+    let out = run(&mut s, "view.capture", json!({"path": path, "view": {"dir": [0, 1, 0], "up": [0, 0, 1]}, "mm_per_px": 0.5, "margin_px": 0, "style": "silhouette"}));
+    assert_eq!((out["width"].as_u64(), out["height"].as_u64()), (Some(80), Some(20)), "{out}");
+    assert_eq!(vec3(&out["right"]), [1.0, 0.0, 0.0], "{out}");
+}
+
+/// A fixed frame shows the box where it is in the frame: 1 mm a pixel from (-10, 0, 20), the
+/// box covers columns 10 to 50 and rows 10 to 20.
+#[test]
+fn a_fixed_frame_capture_puts_the_model_where_it_is() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "Plate"}));
+    let path = capture_path("fixed");
+    let out = run(
+        &mut s,
+        "view.capture",
+        json!({"path": path, "origin_world": [-10, 0, 20], "mm_per_px": 1, "width_px": 60, "height_px": 30, "style": "silhouette"}),
+    );
+    assert_eq!((out["width"].as_u64(), out["height"].as_u64()), (Some(60), Some(30)), "{out}");
+    let (_, _, dark, img) = dark_pixels(&path);
+    assert_eq!(dark, 400);
+    assert!(img.get_pixel(10, 10)[0] < 128 && img.get_pixel(49, 19)[0] < 128 && img.get_pixel(9, 10)[0] > 128 && img.get_pixel(10, 20)[0] > 128);
+    // The shaded and edge styles draw the same frame.
+    for style in ["shaded", "edges"] {
+        let out = run(
+            &mut s,
+            "view.capture",
+            json!({"path": path, "origin_world": [-10, 0, 20], "mm_per_px": 1, "width_px": 60, "height_px": 30, "style": style}),
+        );
+        let img = image::open(&path).unwrap().to_rgba8();
+        assert_eq!((img.width(), img.height()), (60, 30), "{out}");
+        assert_eq!(img.get_pixel(2, 2).0, [255, 255, 255, 255], "{style}: the backdrop is plain white");
+        assert_ne!(img.get_pixel(30, 15).0, [255, 255, 255, 255], "{style}: the box is drawn in the middle");
+    }
+}
+
+#[test]
+fn view_capture_refuses_what_it_cannot_draw() {
+    let mut s = Session::default();
+    let path = capture_path("refused");
+    assert!(s.execute("view.capture", &json!({"path": path})).is_err(), "nothing to draw");
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10}));
+    for p in [
+        json!({}),
+        json!({"path": "x.jpg"}),
+        json!({"path": path, "ortho": false}),
+        json!({"path": path, "style": "sketchy"}),
+        json!({"path": path, "view": "sideways"}),
+        json!({"path": path, "view": {"dir": [0, 0, 1], "up": [0, 0, 2]}}),
+        json!({"path": path, "mm_per_px": 0.5, "width_px": 100}),
+        json!({"path": path, "mm_per_px": 1e-5}),
+        json!({"path": path, "origin_world": [0, 0, 0], "mm_per_px": 1}),
+        json!({"path": path, "width_px": 3}),
+    ] {
+        assert!(s.execute("view.capture", &p).is_err(), "{p}");
+    }
+}
+
+/// A front view (an 80 x 40 px rectangle at 0.5 mm a pixel: 40 x 20 mm) and a side view (60 x
+/// 40 px: 30 x 20 mm) make a 40 x 30 x 20 box, centred on the origin and standing on it.
+#[test]
+fn two_rectangles_make_a_box() {
+    let mut s = Session::default();
+    let front = reference("fv-front.png", &dark_on_white(120, 80, |x, y| (20.0..100.0).contains(&x) && (20.0..60.0).contains(&y)));
+    let side = reference("fv-side.png", &dark_on_white(100, 80, |x, y| (20.0..80.0).contains(&x) && (20.0..60.0).contains(&y)));
+    let out = run(
+        &mut s,
+        "solid.from_views",
+        json!({"body_name": "Block", "views": [
+            {"view": "front", "image": front, "mm_per_px": 0.5},
+            {"view": "side", "image": side, "mm_per_px": 0.5},
+        ]}),
+    );
+    let lo = vec3(&out["box_mm"][0]);
+    let hi = vec3(&out["box_mm"][1]);
+    assert!(close3(lo, [-20.0, -15.0, 0.0], 0.3) && close3(hi, [20.0, 15.0, 20.0], 0.3), "{out}");
+    let v = volume(&mut s, "Block");
+    assert!((v - 24_000.0).abs() < 24_000.0 * 0.03, "volume {v}");
+    // Ordinary sketches and extrudes, grouped, one undo step.
+    assert_eq!(out["sketches"].as_array().unwrap().len(), 2, "{out}");
+    assert!(s.doc.find_feature("Block front view").is_some() && s.doc.find_feature("Block side extrude").is_some());
+    assert!(out["group"].as_u64().is_some(), "{out}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc.find_feature("Block front view").is_none(), "one undo removes it all");
+}
+
+/// A disc seen from the front (diameter 40 mm) and a rectangle from the top (40 x 30 mm) make a
+/// cylinder along Y: pi * 20^2 * 30.
+#[test]
+fn a_disc_and_a_rectangle_make_a_cylinder() {
+    let mut s = Session::default();
+    let front = reference("fv-disc.png", &dark_on_white(120, 120, |x, y| (x - 60.0).powi(2) + (y - 60.0).powi(2) < 40.0 * 40.0));
+    let top = reference("fv-top.png", &dark_on_white(120, 100, |x, y| (20.0..100.0).contains(&x) && (20.0..80.0).contains(&y)));
+    let out = run(
+        &mut s,
+        "solid.from_views",
+        json!({"body_name": "Roller", "views": [
+            {"view": "front", "image": front, "mm_per_px": 0.5},
+            {"view": "top", "image": top, "mm_per_px": 0.5},
+        ]}),
+    );
+    let lo = vec3(&out["box_mm"][0]);
+    let hi = vec3(&out["box_mm"][1]);
+    assert!(close3(lo, [-20.0, -15.0, 0.0], 0.4) && close3(hi, [20.0, 15.0, 40.0], 0.4), "{out}");
+    let want = std::f64::consts::PI * 400.0 * 30.0;
+    let v = volume(&mut s, "Roller");
+    assert!((v - want).abs() < want * 0.03, "volume {v} vs {want}");
+}
+
+/// `symmetric_x`: a front view with a tab on the left only gets the tab on both sides, the
+/// +X half is traced and mirrored in the sketch, and the body is symmetric about x = 0.
+#[test]
+fn symmetric_x_builds_the_half_and_mirrors_it() {
+    let mut s = Session::default();
+    // A 40 x 20 mm block with a 10 x 6 mm tab on its left (picture) side.
+    let front = reference(
+        "fv-tab.png",
+        &dark_on_white(160, 80, |x, y| ((40.0..120.0).contains(&x) && (20.0..60.0).contains(&y)) || ((20.0..40.0).contains(&x) && (30.0..42.0).contains(&y))),
+    );
+    let side = reference("fv-tab-side.png", &dark_on_white(100, 80, |x, y| (20.0..80.0).contains(&x) && (20.0..60.0).contains(&y)));
+    let out = run(
+        &mut s,
+        "solid.from_views",
+        json!({"body_name": "Tabbed", "symmetric_x": true, "views": [
+            {"view": "front", "image": front, "mm_per_px": 0.5, "origin_px": [80, 60]},
+            {"view": "side", "image": side, "mm_per_px": 0.5},
+        ]}),
+    );
+    let lo = vec3(&out["box_mm"][0]);
+    let hi = vec3(&out["box_mm"][1]);
+    assert!((lo[0] + 30.0).abs() < 0.4 && (hi[0] - 30.0).abs() < 0.4, "a tab on each side: {out}");
+    let want = (40.0 * 20.0 + 2.0 * 10.0 * 6.0) * 30.0;
+    let v = volume(&mut s, "Tabbed");
+    assert!((v - want).abs() < want * 0.03, "volume {v} vs {want}");
+    // The front sketch is its +X half and that half's mirror image: exactly symmetric.
+    let id = out["sketches"][0]["sketch"].as_u64().unwrap();
+    let sk = s.model.state().sketch(id).unwrap().clone();
+    let areas: Vec<f64> = sk.profiles.iter().map(|p| p.area).collect();
+    assert_eq!(areas.len(), 1, "one outline, closed across the centre line: {areas:?}");
+}
+
+/// The build, compare and adjust loop: capture a box's front and right views, compare the box
+/// with them (a perfect match), then with a reference 4 mm wider on its right.
+#[test]
+fn compare_views_scores_a_capture_of_the_model_as_a_match() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "Plate"}));
+    let mut views = Vec::new();
+    for view in ["front", "right"] {
+        let path = capture_path(&format!("cmp-{view}"));
+        let out = run(&mut s, "view.capture", json!({"path": path, "view": view, "mm_per_px": 0.25, "style": "silhouette"}));
+        views.push(json!({"view": view, "image": path, "mm_per_px": 0.25, "origin_px": [0, 0], "origin_world": out["origin_world"]}));
+    }
+    let out = run(&mut s, "inspect.compare_views", json!({"views": views}));
+    assert!(out["score"].as_f64().unwrap() > 0.995, "{out}");
+    for v in out["views"].as_array().unwrap() {
+        assert!(v["max_offset_mm"].as_f64().unwrap().abs() <= 0.25 + 1e-9, "{v}");
+    }
+
+    // A front reference 44 mm wide (the box is 40): its right edge reaches 4 mm past the box.
+    let wide = reference("cmp-wide.png", &dark_on_white(240, 80, |x, y| (20.0..196.0).contains(&x) && (20.0..60.0).contains(&y)));
+    let out = run(
+        &mut s,
+        "inspect.compare_views",
+        json!({"views": [{"view": "front", "image": wide, "mm_per_px": 0.25, "origin_px": [20, 60], "origin_world": [0, 0, 0]}], "overlay_dir": std::env::temp_dir()}),
+    );
+    let v = &out["views"][0];
+    let iou = v["iou"].as_f64().unwrap();
+    assert!((iou - 40.0 / 44.0).abs() < 0.01, "{v}");
+    let first = &v["offsets"][0];
+    assert_eq!(first["side"], "right", "{v}");
+    assert!((first["offset_mm"].as_f64().unwrap() + 4.0).abs() < 0.3, "the model falls 4 mm short: {v}");
+    assert_eq!(vec3(&first["outward"]), [1.0, 0.0, 0.0], "{v}");
+    assert!((v["reference_only_mm2"].as_f64().unwrap() - 40.0).abs() < 2.0, "4 x 10 mm missing: {v}");
+    assert!(std::path::Path::new(v["overlay"].as_str().unwrap()).exists(), "{v}");
+}
+
+/// A mirrored view: the back of an L-shaped plate is the front turned over.
+#[test]
+fn a_back_view_is_the_front_turned_over() {
+    let mut s = Session::default();
+    // An L: a 40 x 10 mm base and a 10 x 30 mm upright on its left (from the front).
+    let l_front = |x: f64, y: f64| ((20.0..100.0).contains(&x) && (60.0..80.0).contains(&y)) || ((20.0..40.0).contains(&x) && (20.0..80.0).contains(&y));
+    let front = reference("l-front.png", &dark_on_white(120, 100, l_front));
+    let back = reference("l-back.png", &dark_on_white(120, 100, move |x, y| l_front(120.0 - x, y)));
+    let side = reference("l-side.png", &dark_on_white(60, 100, |x, y| (20.0..40.0).contains(&x) && (20.0..80.0).contains(&y)));
+    run(
+        &mut s,
+        "solid.from_views",
+        json!({"body_name": "L", "views": [
+            {"view": "front", "image": front, "mm_per_px": 0.5},
+            {"view": "side", "image": side, "mm_per_px": 0.5},
+        ]}),
+    );
+    // The back picture as a back view lines up with the model; read as a front view it doesn't.
+    let as_back = run(&mut s, "inspect.compare_views", json!({"views": [{"view": "back", "image": back, "mm_per_px": 0.5}]}));
+    assert!(as_back["score"].as_f64().unwrap() > 0.97, "{as_back}");
+    let as_front = run(&mut s, "inspect.compare_views", json!({"views": [{"view": "front", "image": back, "mm_per_px": 0.5}]}));
+    assert!(as_front["score"].as_f64().unwrap() < 0.8, "{as_front}");
+    // `mirror` turns it over: read as a front view, it matches again.
+    let mirrored = run(&mut s, "inspect.compare_views", json!({"views": [{"view": "front", "image": back, "mm_per_px": 0.5, "mirror": true}]}));
+    assert!(mirrored["score"].as_f64().unwrap() > 0.97, "{mirrored}");
+}
+
+/// Two pictures of opposite sides: the back drawn 10% larger and moved. Lined up by the boxes,
+/// they agree; with `mirror: false` the L shapes disagree.
+#[test]
+fn register_lines_up_opposite_views() {
+    let mut s = Session::default();
+    let l_front = |x: f64, y: f64| ((20.0..100.0).contains(&x) && (60.0..80.0).contains(&y)) || ((20.0..40.0).contains(&x) && (20.0..80.0).contains(&y));
+    let front = reference("reg-front.png", &dark_on_white(120, 100, l_front));
+    // The back: turned over, 1.1 times as large, 7 px right and 5 px down.
+    let back = reference("reg-back.png", &dark_on_white(150, 120, move |x, y| l_front(120.0 - (x - 7.0) / 1.1, (y - 5.0) / 1.1)));
+    let merged = capture_path("reg-merged");
+    let out = run(&mut s, "canvas.register", json!({"images": [{"image": front}, {"image": back}], "merged_path": merged}));
+    assert!(out["iou"].as_f64().unwrap() > 0.95, "{out}");
+    for k in 0..2 {
+        assert!((out["scale"][k].as_f64().unwrap() - 1.0 / 1.1).abs() < 0.02, "{out}");
+    }
+    assert!(std::path::Path::new(&merged).exists());
+    let (w, h, dark, _) = dark_pixels(&merged);
+    assert_eq!((w, h), (120, 100), "the merged part is on the first picture's pixels");
+    // The L is 80 x 20 + 20 x 40 = 2400 pixels.
+    assert!((dark as f64 - 2400.0).abs() < 150.0, "the merged L keeps about the L's area: {dark}");
+    let unmirrored = run(&mut s, "canvas.register", json!({"images": [{"image": front}, {"image": back}], "mirror": false}));
+    assert!(unmirrored["iou"].as_f64().unwrap() < 0.8, "{unmirrored}");
+    // Landmarks: three of the L's corners. Front (x, y) is at (7 + 1.1 (120 - x), 5 + 1.1 y) in the back.
+    let lm = run(
+        &mut s,
+        "canvas.register",
+        json!({"images": [{"image": front}, {"image": back}], "landmarks": [[[20, 80], [117, 93]], [[40, 20], [95, 27]], [[100, 60], [29, 71]]]}),
+    );
+    assert_eq!(lm["method"], "landmarks", "{lm}");
+    assert!(lm["iou"].as_f64().unwrap() > 0.93 && lm["landmark_error_px"].as_f64().unwrap() < 2.0, "{lm}");
+}
+
+#[test]
+fn reference_views_refuse_bad_input_cleanly() {
+    let mut s = Session::default();
+    let ok = reference("bad-ok.png", &dark_on_white(60, 60, |x, y| (10.0..50.0).contains(&x) && (10.0..50.0).contains(&y)));
+    let blank = reference("bad-blank.png", &dark_on_white(60, 60, |_, _| false));
+    for views in [
+        json!([]),
+        json!([{"view": "iso", "image": ok, "mm_per_px": 1}]),
+        json!([{"view": "front", "image": ok}]),
+        json!([{"view": "front", "image": ok, "mm_per_px": 1, "height_mm": 10}]),
+        json!([{"view": "front", "image": ok, "mm_per_px": -1}]),
+        json!([{"view": "front", "image": blank, "mm_per_px": 1}]),
+        json!([{"view": "front", "image": "/nonexistent.png", "mm_per_px": 1}]),
+        json!([{"view": "front", "image": ok, "mm_per_px": 1, "mask": {"at_px": [500, 5]}}]),
+        json!([{"view": "front", "image": ok, "mm_per_px": 1, "crop_px": [100, 100, 10, 10]}]),
+        json!([{"view": "front", "image": ok, "mm_per_px": 1, "pieces": "some"}]),
+    ] {
+        assert!(s.execute("solid.from_views", &json!({"body_name": "X", "views": views})).is_err(), "{views}");
+    }
+    assert!(s.execute("solid.from_views", &json!({"views": [{"view": "front", "image": ok, "mm_per_px": 1}]})).is_err(), "no body_name");
+    assert!(
+        s.execute("solid.from_views", &json!({"body_name": "X", "symmetric_x": true, "views": [{"view": "side", "image": ok, "mm_per_px": 1}]})).is_err(),
+        "nothing to mirror"
+    );
+    assert!(s.doc.features.is_empty(), "nothing is added");
+    // `height_mm` sets the scale from the part: 40 px tall as 20 mm.
+    let out = run(&mut s, "solid.from_views", json!({"body_name": "Cube", "views": [{"view": "front", "image": ok, "height_mm": 20}], "depth_mm": 20}));
+    assert!((out["sketches"][0]["mm_per_px"].as_f64().unwrap() - 0.5).abs() < 1e-9, "{out}");
+}
+
+// ---- audit regressions: mask polarity, every piece, outline distance, capture size, centre lines ----
+
+/// An L-step solid: a 40 x 30 x 10 slab with a 10 x 30 x 20 block on its left end.
+fn l_step(s: &mut Session) {
+    run(s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "L"}));
+    run(s, "solid.box", json!({"length": 10, "width": 30, "height": 20, "operation": "join", "targets": ["L"]}));
+}
+
+/// A crop tighter than the part leaves the border mostly on the part: the brightness split
+/// would take the backdrop for the part and the part for the backdrop, so it is refused, and an
+/// ordinary picture says which side it took.
+#[test]
+fn a_crop_tighter_than_the_part_is_refused_not_inverted() {
+    let mut s = Session::default();
+    l_step(&mut s);
+    let path = capture_path("polarity");
+    let cap = run(&mut s, "view.capture", json!({"path": path, "view": "front", "mm_per_px": 0.1, "style": "silhouette"}));
+    let view = json!({"view": "front", "image": path, "mm_per_px": 0.1, "origin_px": [0, 0], "origin_world": cap["origin_world"]});
+    let ok = run(&mut s, "inspect.compare_views", json!({"views": [view]}));
+    assert_eq!(ok["views"][0]["mask"], "dark", "{ok}");
+    assert!(ok["score"].as_f64().unwrap() > 0.99, "{ok}");
+    let mut tight = view.clone();
+    tight["crop_px"] = json!([30, 30, 370, 170]);
+    let e = s.execute("inspect.compare_views", &json!({"views": [tight.clone()]})).unwrap_err().to_string();
+    assert!(e.contains("border"), "{e}");
+    let e = s.execute("solid.from_views", &json!({"body_name": "Inverted", "views": [tight]})).unwrap_err().to_string();
+    assert!(e.contains("border"), "{e}");
+}
+
+/// Two separate parts in the front view make two bodies, each cut by the side view and both
+/// listed; a speck under 0.5% of the largest is removed with a note.
+#[test]
+fn every_piece_is_cut_and_listed_and_specks_are_removed() {
+    let mut s = Session::default();
+    let front = reference(
+        "pieces-front.png",
+        &dark_on_white(200, 80, |x, y| ((20.0..80.0).contains(&x) || (120.0..180.0).contains(&x)) && (20.0..60.0).contains(&y)),
+    );
+    let side = reference("pieces-side.png", &dark_on_white(100, 80, |x, y| (20.0..80.0).contains(&x) && (20.0..60.0).contains(&y)));
+    let out = run(
+        &mut s,
+        "solid.from_views",
+        json!({"body_name": "Pair", "views": [{"view": "front", "image": front, "mm_per_px": 0.5}, {"view": "side", "image": side, "mm_per_px": 0.5}]}),
+    );
+    let bodies = out["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 2, "{out}");
+    for b in bodies {
+        // 30 x 30 x 20 mm each: the side view cut both to 30 mm deep.
+        let (lo, hi) = (vec3(&b["box_mm"][0]), vec3(&b["box_mm"][1]));
+        assert!((hi[1] - lo[1] - 30.0).abs() < 0.4, "{b}");
+        assert!((b["volume_mm3"].as_f64().unwrap() - 18_000.0).abs() < 600.0, "{b}");
+    }
+    assert!(out["note"].as_str().unwrap().contains("2 separate bodies"), "{out}");
+
+    // A 3 x 3 pixel speck beside a 60 x 40 pixel block.
+    let front = reference(
+        "speck-front.png",
+        &dark_on_white(200, 80, |x, y| ((20.0..80.0).contains(&x) && (20.0..60.0).contains(&y)) || ((150.0..153.0).contains(&x) && (40.0..43.0).contains(&y))),
+    );
+    let out = run(
+        &mut s,
+        "solid.from_views",
+        json!({"body_name": "Specky", "views": [{"view": "front", "image": front, "mm_per_px": 0.5, "pieces": "all"}, {"view": "side", "image": side, "mm_per_px": 0.5}]}),
+    );
+    assert_eq!(out["bodies"].as_array().unwrap().len(), 1, "{out}");
+    assert!(out["note"].as_str().unwrap().contains("speck"), "{out}");
+    assert!((vec3(&out["box_mm"][1])[0] - vec3(&out["box_mm"][0])[0] - 30.0).abs() < 0.4, "the box is the block's: {out}");
+}
+
+/// Offsets are distances to the nearest outline: a box 2 mm off measures 2 mm, not the width of
+/// a whole row; a reference one pixel smaller all round measures one pixel.
+#[test]
+fn outline_offsets_are_distances_to_the_nearest_outline() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 40, "width": 30, "height": 10, "body_name": "Plate"}));
+    let path = capture_path("shifted");
+    let cap = run(&mut s, "view.capture", json!({"path": path, "view": "front", "mm_per_px": 0.25, "style": "silhouette"}));
+    let o = vec3(&cap["origin_world"]);
+    let out = run(
+        &mut s,
+        "inspect.compare_views",
+        json!({"views": [{"view": "front", "image": path, "mm_per_px": 0.25, "origin_px": [0, 0], "origin_world": [o[0] + 2.0, o[1], o[2]]}]}),
+    );
+    let v = &out["views"][0];
+    let max = v["max_offset_mm"].as_f64().unwrap();
+    assert!((max.abs() - 2.0).abs() <= 0.3, "{v}");
+    // The box is 160 x 40 px at 0.25 mm; the reference 158 x 38 px, one pixel in all round.
+    let smaller = reference("halo.png", &dark_on_white(200, 80, |x, y| (21.0..179.0).contains(&x) && (21.0..59.0).contains(&y)));
+    let out = run(
+        &mut s,
+        "inspect.compare_views",
+        json!({"views": [{"view": "front", "image": smaller, "mm_per_px": 0.25, "origin_px": [20, 60], "origin_world": [0, 0, 0]}]}),
+    );
+    let v = &out["views"][0];
+    for off in v["offsets"].as_array().unwrap() {
+        assert!((off["offset_mm"].as_f64().unwrap() - 0.25).abs() <= 0.11, "{v}");
+    }
+}
+
+/// A shaded capture is exactly the silhouette's size: fed back, it matches the model.
+#[test]
+fn a_shaded_capture_matches_its_own_model() {
+    let mut s = Session::default();
+    l_step(&mut s);
+    let path = capture_path("shaded-self");
+    let cap = run(&mut s, "view.capture", json!({"path": path, "view": "front", "mm_per_px": 0.1}));
+    let out = run(
+        &mut s,
+        "inspect.compare_views",
+        json!({"views": [{"view": "front", "image": path, "mm_per_px": 0.1, "origin_px": [0, 0], "origin_world": cap["origin_world"]}]}),
+    );
+    let v = &out["views"][0];
+    assert!(v["iou"].as_f64().unwrap() > 0.995, "{v}");
+    assert!(v["area_difference_mm2"].as_f64().unwrap().abs() < 0.01 * v["model_area_mm2"].as_f64().unwrap(), "{v}");
+}
+
+/// Register scales by the height unless asked, and always says how far the proportions differ.
+#[test]
+fn register_reports_proportions_it_does_not_stretch_away() {
+    let mut s = Session::default();
+    let front = reference("prop-front.png", &dark_on_white(160, 100, |x, y| (20.0..100.0).contains(&x) && (20.0..80.0).contains(&y)));
+    // The same block drawn 1.2 times as wide.
+    let wide = reference("prop-wide.png", &dark_on_white(160, 100, |x, y| (20.0..116.0).contains(&x) && (20.0..80.0).contains(&y)));
+    let out = run(&mut s, "canvas.register", json!({"images": [{"image": front}, {"image": wide}]}));
+    assert!((out["scale_ratio"].as_f64().unwrap() - 1.0 / 1.2).abs() < 0.02, "{out}");
+    assert!(out["iou"].as_f64().unwrap() < 0.9 && out["iou"] == out["iou_uniform"], "{out}");
+    let stretched = run(&mut s, "canvas.register", json!({"images": [{"image": front}, {"image": wide}], "fit": "stretch"}));
+    assert!(stretched["iou"].as_f64().unwrap() > 0.97, "{stretched}");
+    assert!((stretched["iou_uniform"].as_f64().unwrap() - out["iou"].as_f64().unwrap()).abs() < 0.01, "{stretched}");
+}
+
+/// `symmetric_x` mirrors about the registered centre line, origin_world's x, and refuses a part
+/// whose middle is off that line; the sketch planes run through origin_world in depth.
+#[test]
+fn symmetric_x_uses_the_registered_centre_line_and_planes_follow_origin_world() {
+    let mut s = Session::default();
+    let front = reference("centre-front.png", &dark_on_white(160, 80, |x, y| (40.0..120.0).contains(&x) && (20.0..60.0).contains(&y)));
+    let side = reference("centre-side.png", &dark_on_white(100, 80, |x, y| (20.0..80.0).contains(&x) && (20.0..60.0).contains(&y)));
+    let out = run(
+        &mut s,
+        "solid.from_views",
+        json!({"body_name": "Moved", "symmetric_x": true, "views": [
+            {"view": "front", "image": front, "mm_per_px": 0.5, "origin_world": [10, 0, 0]},
+            {"view": "side", "image": side, "mm_per_px": 0.5, "origin_world": [10, 0, 0]},
+        ]}),
+    );
+    let (lo, hi) = (vec3(&out["box_mm"][0]), vec3(&out["box_mm"][1]));
+    assert!((lo[0] - (-10.0)).abs() < 0.3 && (hi[0] - 30.0).abs() < 0.3, "symmetric about x = 10: {out}");
+    // The centre line through the block's left part: refused, not widened.
+    let e = s
+        .execute(
+            "solid.from_views",
+            &json!({"body_name": "Off", "symmetric_x": true, "views": [{"view": "front", "image": front, "mm_per_px": 0.5, "origin_px": [50, 60]}, {"view": "side", "image": side, "mm_per_px": 0.5}]}),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("centred"), "{e}");
+    // A front view registered at y = 50 with a 10 mm depth spans y 45 to 55.
+    let out = run(&mut s, "solid.from_views", json!({"body_name": "Deep", "depth_mm": 10, "views": [{"view": "front", "image": front, "mm_per_px": 0.5, "origin_world": [0, 50, 0]}]}));
+    let (lo, hi) = (vec3(&out["box_mm"][0]), vec3(&out["box_mm"][1]));
+    assert!((lo[1] - 45.0).abs() < 1e-6 && (hi[1] - 55.0).abs() < 1e-6, "{out}");
+    // Errors name the command they come from.
+    let e = s.execute("view.capture", &json!({"path": capture_path("named"), "bodies": ["nope"]})).unwrap_err().to_string();
+    assert!(e.contains("view.capture") && !e.contains("inspect.silhouette"), "{e}");
+}

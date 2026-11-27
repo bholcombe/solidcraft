@@ -78,8 +78,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     // The model side: the same outline inspect.silhouette returns, as filled rows.
     let camera = silhouette::camera(p)?;
     let rows = silhouette::rows(p)?;
-    let wanted = silhouette::body_names(p)?;
-    let model = silhouette::outline(s, &camera, wanted.as_deref(), rows)?;
+    let wanted = silhouette::body_names_for(p, CMD)?;
+    let model = silhouette::outline(s, CMD, &camera, wanted.as_deref(), silhouette::Framing::Rows(rows))?;
 
     // The picture side: decode, crop, and find the part.
     let bytes = solidcraft_io::vfs::read(reference, MAX_REFERENCE_BYTES).map_err(|e| bad(CMD, format!("{reference}: {e}")))?;
@@ -238,6 +238,31 @@ fn crop_to(img: image::RgbaImage, x: usize, y: usize, cw: usize, ch: usize, w: u
 /// any local limit. Says which happened when no part is found.
 fn find_part(img: &image::RgbaImage) -> std::result::Result<Part, String> {
     let (w, h) = (img.width() as usize, img.height() as usize);
+    let (part, too_small) = foreground(img)?;
+    let best = largest_piece(&part, w, h);
+    if best.len() < 16 {
+        return Err(too_small);
+    }
+    // Tight frame, then downscale to the comparison grid at need.
+    let (x0, y0, x1, y1) = frame(&best, w);
+    let (pw, ph) = (x1 - x0 + 1, y1 - y0 + 1);
+    let mut mask = vec![vec![false; pw]; ph];
+    for &i in &best {
+        let (x, y) = (i % w, i / w);
+        mask[y - y0][x - x0] = true;
+    }
+    let (dw, dh) = fit_grid(pw, ph);
+    let mut mask = if (dw, dh) == (pw, ph) { mask } else { resample(&mask, pw, ph, dw, dh) };
+    fill_holes(&mut mask);
+    Ok(Part { width: dw, height: dh, mask })
+}
+
+/// Every pixel that is not backdrop, as [`find_part`] reads the picture (alpha, then the
+/// border flood, then the stricter flood, then the global backdrop colour), row-major, with
+/// what to say when no piece of it is big enough. `solid.from_views` and
+/// `inspect.compare_views` take a part out of a reference view with it too.
+pub(crate) fn foreground(img: &image::RgbaImage) -> std::result::Result<(Vec<bool>, String), String> {
+    let (w, h) = (img.width() as usize, img.height() as usize);
     if w < 2 || h < 2 {
         return Err("the picture is smaller than 2 x 2 pixels".to_string());
     }
@@ -292,23 +317,7 @@ fn find_part(img: &image::RgbaImage) -> std::result::Result<Part, String> {
             }
         }
     };
-
-    let best = largest_piece(&part, w, h);
-    if best.len() < 16 {
-        return Err(too_small);
-    }
-    // Tight frame, then downscale to the comparison grid at need.
-    let (x0, y0, x1, y1) = frame(&best, w);
-    let (pw, ph) = (x1 - x0 + 1, y1 - y0 + 1);
-    let mut mask = vec![vec![false; pw]; ph];
-    for &i in &best {
-        let (x, y) = (i % w, i / w);
-        mask[y - y0][x - x0] = true;
-    }
-    let (dw, dh) = fit_grid(pw, ph);
-    let mut mask = if (dw, dh) == (pw, ph) { mask } else { resample(&mask, pw, ph, dw, dh) };
-    fill_holes(&mut mask);
-    Ok(Part { width: dw, height: dh, mask })
+    Ok((part, too_small))
 }
 
 /// The crop box is the part itself (`part_fills_crop`): no background search. This is how
@@ -374,7 +383,7 @@ fn flood_background(px: &impl Fn(usize, usize) -> [u16; 3], w: usize, h: usize, 
 }
 
 /// The largest 4-connected piece of a mask, as indices into `w`-wide rows.
-fn largest_piece(mask: &[bool], w: usize, h: usize) -> Vec<usize> {
+pub(crate) fn largest_piece(mask: &[bool], w: usize, h: usize) -> Vec<usize> {
     let mut best: Vec<usize> = Vec::new();
     let mut seen = vec![false; w * h];
     for start in 0..w * h {
@@ -405,7 +414,7 @@ fn largest_piece(mask: &[bool], w: usize, h: usize) -> Vec<usize> {
 
 /// Fill the holes: pixels the outside never reaches become part — the rule the picture's
 /// border flood gives the picture side for free, given to the model's mask as well.
-fn fill_holes(mask: &mut [Vec<bool>]) {
+pub(crate) fn fill_holes(mask: &mut [Vec<bool>]) {
     let (h, w) = (mask.len(), mask.first().map_or(0, Vec::len));
     if w < 2 || h < 2 {
         return;
@@ -447,7 +456,7 @@ fn fill_holes(mask: &mut [Vec<bool>]) {
     }
 }
 
-fn neighbours(x: usize, y: usize, w: usize, h: usize) -> impl Iterator<Item = (usize, usize)> {
+pub(crate) fn neighbours(x: usize, y: usize, w: usize, h: usize) -> impl Iterator<Item = (usize, usize)> {
     [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)].into_iter().filter(move |(nx, ny)| *nx < w && *ny < h)
 }
 

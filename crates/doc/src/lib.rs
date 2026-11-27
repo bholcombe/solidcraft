@@ -380,6 +380,28 @@ fn reselect_message(feature: &str, reference: &str) -> String {
     format!("{feature}: the reference `{reference}` no longer exists as it was picked; reselect it")
 }
 
+/// What a planar bevel tells the user when the distance did not fit at some of its edges: how
+/// many edges it shrank, to what, and how many stayed sharp. `None` when every edge got the full
+/// distance `asked`. `applied` is each edge with the distance it got.
+pub fn bevel_note(asked: f64, applied: &[(solidcore_record::Vec3, f64)]) -> Option<String> {
+    let mm = |v: f64| {
+        let s = format!("{v:.3}");
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    let shrunk: Vec<f64> = applied.iter().map(|(_, d)| *d).filter(|d| *d > 0.0 && *d < asked).collect();
+    let sharp = applied.iter().filter(|(_, d)| *d <= 0.0).count();
+    let mut parts = Vec::new();
+    if let (Some(lo), Some(hi)) = (shrunk.iter().copied().reduce(f64::min), shrunk.iter().copied().reduce(f64::max)) {
+        let n = shrunk.len();
+        let range = if mm(lo) == mm(hi) { format!("{} mm", mm(lo)) } else { format!("{} to {} mm", mm(lo), mm(hi)) };
+        parts.push(format!("{} mm did not fit at {n} edge{}, which got {range}", mm(asked), if n == 1 { "" } else { "s" }));
+    }
+    if sharp > 0 {
+        parts.push(format!("{sharp} edge{} stayed sharp because even half the distance did not fit there", if sharp == 1 { "" } else { "s" }));
+    }
+    (!parts.is_empty()).then(|| parts.join("; "))
+}
+
 /// The feature and the reference of a [`DocError::Reselect`] message, read back from its text
 /// (a feature's error is kept as text): `None` for any other message.
 pub fn reselect_parts(text: &str) -> Option<(&str, &str)> {

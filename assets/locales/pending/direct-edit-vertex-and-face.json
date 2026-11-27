@@ -1,0 +1,90 @@
+{
+  "en": {
+    "cmd.solid_move_vertex": "Move Vertex",
+    "cmd.solid_snap_vertex": "Snap Vertex",
+    "cmd.solid_rotate_face": "Rotate Face",
+    "help.solid.move_vertex": "Moves one corner of a body whose faces are all flat to a new point or by an offset. Faces that stay flat keep their outline, and a face that would bend splits in two through the corner. Use it to reshape a faceted part one corner at a time without editing its sketch.",
+    "help.solid.snap_vertex": "Moves one corner of a body whose faces are all flat exactly onto another corner, on the same body or on another one. Use it to close a gap between two parts or to line up matching corners.",
+    "help.solid.rotate_face": "Turns a flat face about one of its edges or another straight edge. The faces beside it grow or shrink to meet its new angle. Use it to tilt a face of a faceted part without redrawing its sketch.",
+    "ui.move_vertex_note": "Pick the corner to move. Then pick a target corner, or enter how far to move it in mm.",
+    "ui.snap_vertex_note": "Pick the corner to move, then the corner to move it onto. The target can be on another body.",
+    "ui.rotate_face_note": "A positive angle turns the face outward and adds material. A negative angle turns it inward."
+  },
+  "ar": {
+    "cmd.solid_move_vertex": "تحريك رأس",
+    "cmd.solid_snap_vertex": "التقاط رأس",
+    "cmd.solid_rotate_face": "تدوير وجه",
+    "help.solid.move_vertex": "يحرّك زاوية واحدة من جسم كل وجوهه مستوية إلى نقطة جديدة أو بإزاحة. تحتفظ الوجوه التي تبقى مستوية بحدودها، وينقسم الوجه الذي سينحني إلى جزأين عبر الزاوية. استخدمه لإعادة تشكيل جزء مضلّع زاوية بزاوية دون تعديل رسمه.",
+    "help.solid.snap_vertex": "يحرّك زاوية واحدة من جسم كل وجوهه مستوية لتنطبق تمامًا على زاوية أخرى، في الجسم نفسه أو في جسم آخر. استخدمه لسدّ فجوة بين جزأين أو لمحاذاة زوايا متقابلة.",
+    "help.solid.rotate_face": "يدير وجهًا مستويًا حول إحدى حوافه أو حول حافة مستقيمة أخرى. تتمدد الوجوه المجاورة أو تتقلص لتلتقي بزاويته الجديدة. استخدمه لإمالة وجه في جزء مضلّع دون إعادة رسمه.",
+    "ui.move_vertex_note": "اختر الزاوية المراد تحريكها. ثم اختر زاوية هدف، أو أدخل مقدار التحريك بالمليمتر.",
+    "ui.snap_vertex_note": "اختر الزاوية المراد تحريكها، ثم الزاوية التي تنتقل إليها. يمكن أن يكون الهدف في جسم آخر.",
+    "ui.rotate_face_note": "الزاوية الموجبة تدير الوجه إلى الخارج وتضيف مادة. الزاوية السالبة تديره إلى الداخل."
+  },
+  "de": {
+    "cmd.solid_move_vertex": "Eckpunkt verschieben",
+    "cmd.solid_snap_vertex": "Eckpunkt fangen",
+    "cmd.solid_rotate_face": "Fläche drehen",
+    "help.solid.move_vertex": "Verschiebt eine Ecke eines Körpers mit lauter ebenen Flächen an einen neuen Punkt oder um einen Versatz. Flächen, die eben bleiben, behalten ihren Umriss; eine Fläche, die sich biegen würde, wird durch die Ecke in zwei Teile geteilt. Damit formen Sie ein facettiertes Teil Ecke für Ecke um, ohne seine Skizze zu bearbeiten.",
+    "help.solid.snap_vertex": "Verschiebt eine Ecke eines Körpers mit lauter ebenen Flächen genau auf eine andere Ecke, am selben oder an einem anderen Körper. Damit schließen Sie eine Lücke zwischen zwei Teilen oder richten passende Ecken aus.",
+    "help.solid.rotate_face": "Dreht eine ebene Fläche um eine ihrer Kanten oder eine andere gerade Kante. Die Nachbarflächen wachsen oder schrumpfen bis zum neuen Winkel. Damit neigen Sie eine Fläche eines facettierten Teils, ohne seine Skizze neu zu zeichnen.",
+    "ui.move_vertex_note": "Wählen Sie die Ecke, die sich bewegen soll. Wählen Sie dann eine Zielecke oder geben Sie den Versatz in mm ein.",
+    "ui.snap_vertex_note": "Wählen Sie die Ecke, die sich bewegen soll, und dann die Ecke, auf die sie kommt. Das Ziel kann an einem anderen Körper liegen.",
+    "ui.rotate_face_note": "Ein positiver Winkel dreht die Fläche nach außen und fügt Material hinzu. Ein negativer Winkel dreht sie nach innen."
+  },
+  "he": {
+    "cmd.solid_move_vertex": "הזזת קודקוד",
+    "cmd.solid_snap_vertex": "הצמדת קודקוד",
+    "cmd.solid_rotate_face": "סיבוב פאה",
+    "help.solid.move_vertex": "מזיז פינה אחת של גוף שכל פאותיו שטוחות לנקודה חדשה או בהיסט. פאות שנשארות שטוחות שומרות על המתאר שלהן, ופאה שהייתה מתכופפת מתפצלת לשתיים דרך הפינה. השתמשו בו כדי לעצב מחדש חלק בעל פאות, פינה אחר פינה, בלי לערוך את הסקיצה שלו.",
+    "help.solid.snap_vertex": "מזיז פינה אחת של גוף שכל פאותיו שטוחות בדיוק אל פינה אחרת, באותו גוף או בגוף אחר. השתמשו בו כדי לסגור רווח בין שני חלקים או ליישר פינות תואמות.",
+    "help.solid.rotate_face": "מסובב פאה שטוחה סביב אחת מהקצוות שלה או סביב קצה ישר אחר. הפאות הסמוכות גדלות או מתכווצות כדי לפגוש את הזווית החדשה. השתמשו בו כדי להטות פאה של חלק בעל פאות בלי לשרטט מחדש את הסקיצה.",
+    "ui.move_vertex_note": "בחרו את הפינה להזזה. אחר כך בחרו פינת יעד, או הזינו את מרחק ההזזה במ\"מ.",
+    "ui.snap_vertex_note": "בחרו את הפינה להזזה, ואז את הפינה שאליה היא תעבור. היעד יכול להיות בגוף אחר.",
+    "ui.rotate_face_note": "זווית חיובית מסובבת את הפאה החוצה ומוסיפה חומר. זווית שלילית מסובבת אותה פנימה."
+  },
+  "ja": {
+    "cmd.solid_move_vertex": "頂点を移動",
+    "cmd.solid_snap_vertex": "頂点をスナップ",
+    "cmd.solid_rotate_face": "面を回転",
+    "help.solid.move_vertex": "すべての面が平面のボディの角を 1 つ、新しい点へ、またはオフセット分だけ移動します。平面のままの面は輪郭を保ち、曲がってしまう面は角を通って 2 つに分割されます。スケッチを編集せずに、多面体の部品を角ごとに形を変えるときに使います。",
+    "help.solid.snap_vertex": "すべての面が平面のボディの角を 1 つ、同じボディまたは別のボディの角にぴったり重ねます。2 つの部品のすき間を閉じるときや、対応する角をそろえるときに使います。",
+    "help.solid.rotate_face": "平面の面を、その辺の 1 つまたは別の直線の辺を軸に回転します。隣の面は新しい角度に合わせて伸び縮みします。スケッチを描き直さずに、多面体の部品の面を傾けるときに使います。",
+    "ui.move_vertex_note": "移動する角を選びます。次に目標の角を選ぶか、移動量を mm で入力します。",
+    "ui.snap_vertex_note": "移動する角を選び、次に重ねる先の角を選びます。目標は別のボディでもかまいません。",
+    "ui.rotate_face_note": "正の角度は面を外側へ回して材料を加えます。負の角度は内側へ回します。"
+  },
+  "ko": {
+    "cmd.solid_move_vertex": "꼭짓점 이동",
+    "cmd.solid_snap_vertex": "꼭짓점 스냅",
+    "cmd.solid_rotate_face": "면 회전",
+    "help.solid.move_vertex": "모든 면이 평면인 바디의 모서리 하나를 새 점으로, 또는 오프셋만큼 이동합니다. 평면으로 남는 면은 윤곽을 유지하고, 휘어질 면은 모서리를 지나 둘로 나뉩니다. 스케치를 편집하지 않고 다면체 부품을 모서리 하나씩 다시 만들 때 사용합니다.",
+    "help.solid.snap_vertex": "모든 면이 평면인 바디의 모서리 하나를 같은 바디나 다른 바디의 모서리에 정확히 맞춥니다. 두 부품 사이의 틈을 메우거나 맞는 모서리를 정렬할 때 사용합니다.",
+    "help.solid.rotate_face": "평면인 면을 그 면의 가장자리 하나나 다른 직선 가장자리를 축으로 회전합니다. 옆의 면은 새 각도에 맞게 늘어나거나 줄어듭니다. 스케치를 다시 그리지 않고 다면체 부품의 면을 기울일 때 사용합니다.",
+    "ui.move_vertex_note": "이동할 모서리를 선택합니다. 그런 다음 목표 모서리를 선택하거나 이동 거리를 mm로 입력합니다.",
+    "ui.snap_vertex_note": "이동할 모서리를 선택한 다음 옮겨 갈 모서리를 선택합니다. 목표는 다른 바디에 있어도 됩니다.",
+    "ui.rotate_face_note": "양의 각도는 면을 바깥으로 돌려 재료를 더합니다. 음의 각도는 안쪽으로 돌립니다."
+  },
+  "vi": {
+    "cmd.solid_move_vertex": "Di chuyển đỉnh",
+    "cmd.solid_snap_vertex": "Bắt đỉnh",
+    "cmd.solid_rotate_face": "Xoay mặt",
+    "help.solid.move_vertex": "Di chuyển một góc của khối có mọi mặt đều phẳng đến một điểm mới hoặc theo một độ lệch. Các mặt vẫn phẳng giữ nguyên đường viền, còn mặt sẽ bị cong được tách làm hai qua góc đó. Dùng lệnh này để đổi hình một chi tiết nhiều mặt từng góc một mà không sửa bản phác.",
+    "help.solid.snap_vertex": "Di chuyển một góc của khối có mọi mặt đều phẳng trùng khít lên một góc khác, trên cùng khối hoặc trên khối khác. Dùng lệnh này để khép khe hở giữa hai chi tiết hoặc căn các góc tương ứng.",
+    "help.solid.rotate_face": "Xoay một mặt phẳng quanh một cạnh của nó hoặc một cạnh thẳng khác. Các mặt bên cạnh giãn ra hoặc co lại để gặp góc mới. Dùng lệnh này để nghiêng một mặt của chi tiết nhiều mặt mà không vẽ lại bản phác.",
+    "ui.move_vertex_note": "Chọn góc cần di chuyển. Sau đó chọn góc đích, hoặc nhập khoảng di chuyển bằng mm.",
+    "ui.snap_vertex_note": "Chọn góc cần di chuyển, rồi chọn góc để đặt nó lên. Góc đích có thể nằm trên khối khác.",
+    "ui.rotate_face_note": "Góc dương xoay mặt ra ngoài và thêm vật liệu. Góc âm xoay mặt vào trong."
+  },
+  "zh": {
+    "cmd.solid_move_vertex": "移动顶点",
+    "cmd.solid_snap_vertex": "捕捉顶点",
+    "cmd.solid_rotate_face": "旋转面",
+    "help.solid.move_vertex": "将所有面均为平面的实体的一个角移到新点，或按偏移量移动。保持平面的面保留其轮廓，会弯曲的面则经过该角分成两块。用它逐个角地修改多面体零件的形状，而无需编辑草图。",
+    "help.solid.snap_vertex": "将所有面均为平面的实体的一个角精确移到另一个角上，可以在同一实体或另一实体上。用它闭合两个零件之间的间隙，或对齐对应的角。",
+    "help.solid.rotate_face": "将一个平面绕其某条边或另一条直边旋转。相邻的面随之伸长或缩短以与新角度相接。用它倾斜多面体零件的某个面，而无需重画草图。",
+    "ui.move_vertex_note": "选择要移动的角。然后选择目标角，或输入移动距离（mm）。",
+    "ui.snap_vertex_note": "选择要移动的角，再选择要移到的角。目标可以在另一个实体上。",
+    "ui.rotate_face_note": "正角度将面向外旋转并增加材料。负角度将面向内旋转。"
+  }
+}

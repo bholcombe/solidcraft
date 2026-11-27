@@ -57,6 +57,13 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::Move { .. } => Some("solid.move"),
         Kind::Thread { .. } => Some("solid.thread"),
         Kind::ReplaceFace => Some("solid.replace_face"),
+        Kind::MoveVertex { snap: false, .. } => Some("solid.move_vertex"),
+        Kind::MoveVertex { snap: true, .. } => Some("solid.snap_vertex"),
+        Kind::RotateFace { .. } => Some("solid.rotate_face"),
+        Kind::BevelPlanar { .. } => Some("solid.bevel_planar"),
+        Kind::MoveVertices { .. } => Some("solid.move_vertices"),
+        Kind::SplitFaceLine => Some("solid.split_face_line"),
+        Kind::ClearanceCut { .. } => Some("solid.clearance_cut"),
         Kind::BoundaryFill { .. } => Some("solid.boundary_fill"),
         Kind::Align { .. } => Some("solid.align"),
         Kind::Remove => Some("solid.remove"),
@@ -101,6 +108,8 @@ pub(super) fn command(kind: &Kind) -> Option<&'static str> {
         Kind::FramePlate(_) => Some("frame.plate"),
         Kind::CapturePosition(_) => Some("component.capture_position"),
         Kind::Pulley(_) => Some("pulley.insert"),
+        Kind::CaptureView(_) => Some("view.capture"),
+        Kind::RefViews(k) => Some(crate::dialogs_views::command_id(k)),
         Kind::Plastic(k) => match k {
             crate::dialogs_plastic::Pl::SnapFit { .. } => Some("plastic.snap_fit"),
             crate::dialogs_plastic::Pl::Assign { .. } => Some("plastic.assign_rule"),
@@ -1412,6 +1421,57 @@ fn additional_rows(app: &mut SolveApp, d: &mut Dialog, ui: &mut egui::Ui) -> boo
         Kind::Construct { t: Some(t), .. } => {
             form_row(ui, "Position (0 to 1)", |ui| enter |= field(ui, t));
         }
+        Kind::MoveVertex { snap: false, x, y, z } => {
+            // The offset is used when no target corner is picked.
+            enter |= hint_row(ui, "X", x, "0");
+            enter |= hint_row(ui, "Y", y, "0");
+            enter |= hint_row(ui, "Z", z, "0");
+            ui.add(egui::Label::new(solidcraft_ui_text::tr("ui.move_vertex_note")).wrap());
+        }
+        Kind::MoveVertex { snap: true, .. } => {
+            ui.add(egui::Label::new(solidcraft_ui_text::tr("ui.snap_vertex_note")).wrap());
+        }
+        Kind::RotateFace { .. } => {
+            ui.add(egui::Label::new(solidcraft_ui_text::tr("ui.rotate_face_note")).wrap());
+        }
+        Kind::BevelPlanar { .. } => {
+            ui.add(egui::Label::new(solidcraft_ui_text::tr("ui.bevel_planar_note")).wrap());
+        }
+        Kind::MoveVertices { mode, x, y, z } => {
+            let labels = [
+                solidcraft_ui_text::tr("ui.move_vertices_corners"),
+                solidcraft_ui_text::tr("ui.move_vertices_edge"),
+                solidcraft_ui_text::tr("ui.move_vertices_face"),
+            ];
+            let names: Vec<&str> = labels.iter().map(|l| l.as_ref()).collect();
+            let mut m = *mode;
+            form_row(ui, "ui.move_vertices_mode", |ui| {
+                ui_kit::segmented(ui, &mut m, &names, Default::default());
+            });
+            if m != *mode {
+                *mode = m;
+                // What the first pick takes follows the mode.
+                if let Some(inp) = d.inputs.first_mut() {
+                    inp.accept = match m {
+                        0 => crate::selection::VERTICES,
+                        1 => crate::selection::EDGES,
+                        _ => crate::selection::PLANAR_FACES,
+                    };
+                    inp.multi = m == 0;
+                    inp.items.clear();
+                }
+            }
+            enter |= hint_row(ui, "X", x, "0");
+            enter |= hint_row(ui, "Y", y, "0");
+            enter |= hint_row(ui, "Z", z, "0");
+            ui.add(egui::Label::new(solidcraft_ui_text::tr("ui.move_vertices_note")).wrap());
+        }
+        Kind::SplitFaceLine => {
+            ui.add(egui::Label::new(solidcraft_ui_text::tr("ui.split_face_line_note")).wrap());
+        }
+        Kind::ClearanceCut { .. } => {
+            ui.add(egui::Label::new(solidcraft_ui_text::tr("ui.clearance_cut_note")).wrap());
+        }
         Kind::ReplaceFace | Kind::Remove | Kind::Midplane | Kind::ChatContext | Kind::PluginPick { .. } | Kind::Construct { t: None, .. } => {}
         Kind::Rib { thickness, depth, flip, normal, extend, .. } => {
             form_row(ui, "Direction", |ui| {
@@ -1718,6 +1778,8 @@ fn additional_rows(app: &mut SolveApp, d: &mut Dialog, ui: &mut egui::Ui) -> boo
         Kind::Frame(_) => enter |= crate::dialogs_frame::rows(app, ui, d),
         Kind::EndCap(k) => enter |= crate::dialogs_end_cap::rows(app, ui, k, &d.inputs),
         Kind::Pulley(k) => enter |= crate::dialogs_pulley::rows(app, ui, k),
+        Kind::CaptureView(k) => enter |= crate::dialogs_views::capture_rows(app, ui, k),
+        Kind::RefViews(k) => enter |= crate::dialogs_views::views_rows(app, ui, k),
         Kind::CellGrid(k) => enter |= crate::dialogs_cell_grid::rows(app, ui, k, &d.inputs),
         Kind::RotateMember(k) => enter |= crate::dialogs_rotate_member::rows(app, ui, k, &mut d.inputs),
         Kind::FrameTrim(k) => enter |= crate::dialogs_frame::trim_rows(ui, k),

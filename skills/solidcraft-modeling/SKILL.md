@@ -64,6 +64,13 @@ Work the part out as numbers first. Then build it in a few large `batch` calls, 
   - `width` and `height` apply only to model renders.
   - When the server is bridged, `source` defaults to the whole app window and `view` also turns the user's camera, so pass `"source":"model"` and leave out `view` unless the user wants the camera moved.
 
+## From reference pictures
+Orthographic reference pictures (front, back, side, top on a plain backdrop) become a part and a check loop, all through `execute`:
+1. `solid.from_views {views: [{view: "front", image, height_mm}, {view: "side", image, height_mm}, {view: "top", image, width_mm}], body_name, symmetric_x?}` traces each picture's part into a sketch on its view plane, extrudes each through the part and intersects them. Without `origin_px`, each part is centred on the origin and stands on it, so views at one size line up. `side` (= `right`) has the part's front on the picture's left; a sheet labelled LEFT that shows the face pointing left is a `side` view. Take one view off a sheet with `crop_px`, or one part by colour with `mask: {at_px}`.
+2. `inspect.compare_views {views}` (same view objects) gives each view's `iou` and its largest `offsets` (`side`, `offset_mm` positive where the model reaches past the picture, `at_world`, `outward`). Edit the traced sketch or add features, then compare again.
+3. `view.capture {path, view, mm_per_px | width_px, style: shaded|silhouette|edges}` writes a PNG with no window and returns `origin_world`, `right`, `up` and `mm_per_px`, so a pixel maps to model mm; read the file to look at it.
+4. Opposite views of AI-made sheets disagree: `canvas.register {images: [a, b], merged_path?}` lines up a front and a back (the second is turned over) and reports `iou`; its merged PNG is a view on the first picture's pixels.
+
 ## Finish
 `export {path}` writes `.step` for CAD, `.3mf`/`.stl` for printing, or `.urdf` (an assembly with joints, for robot simulators). `save {path}` writes `.sc` (`.solidcraft` files from earlier releases still open).
 

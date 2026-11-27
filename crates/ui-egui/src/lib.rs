@@ -83,6 +83,7 @@ pub mod dialogs_sweep;
 mod dialogs_thread;
 pub mod dialogs_urdf;
 pub mod dialogs_view_dxf;
+pub mod dialogs_views;
 pub mod dim_view;
 #[cfg(test)]
 mod dimension_create_ui_tests;
