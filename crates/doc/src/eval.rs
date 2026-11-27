@@ -17031,7 +17031,20 @@ pub(crate) fn lost_sheet_face(plane: &PlaneRef) -> DocError {
 fn face_plane(st: &ModelState, picked: &Plane, at: Vec3, name: Option<&str>) -> Result<(Plane, Option<String>)> {
     let n = picked.normal();
     if let Some(name) = name {
-        let hit = crate::naming::locate_face(st, name, at).ok_or_else(|| DocError::reselect(name))?;
+        let Some(hit) = crate::naming::locate_face(st, name, at) else {
+            let refound = if crate::name_lookup::refound_at_saved_point(name) { same_plane_at_saved_point(st, picked, at) } else { None };
+            return refound
+                .map(|plane| {
+                    (
+                        plane,
+                        Some(format!(
+                            "face `{}` has a new name; the sketch stays on the same plane, found again at its saved point",
+                            crate::name_lookup::quoted(name)
+                        )),
+                    )
+                })
+                .ok_or_else(|| DocError::reselect(name));
+        };
         let b = st.bodies.get(hit.body).ok_or_else(|| DocError::reselect(name))?;
         let tol = (b.body.size() * 1e-3).max(1e-3);
         let face = b.body.faces(tol)?.into_iter().find(|f| f.index == hit.face).ok_or_else(|| DocError::reselect(name))?;
@@ -17075,6 +17088,28 @@ fn face_plane(st: &ModelState, picked: &Plane, at: Vec3, name: Option<&str>) -> 
             (picked.offset(shift), off_its_face(st, bi, face, at, n, off))
         }
         None => (*picked, Some("the face the sketch was on is gone; the sketch stays where it was".into())),
+    })
+}
+
+/// The plane of a sketch whose face name finds no face now, when the saved point `at` still lies
+/// on a flat face that is exactly the picked plane (#22919): same normal, and no farther along it
+/// than rounding. A name worked out from geometry when the design was saved (an Align that kept
+/// no history guessed the names of the faces it moved, #20308) finds nothing once the same face
+/// has its exact name; the plane the sketch sits on is unchanged, so the sketch is too. A face
+/// that moved, turned or is gone from under the point still fails, asking for it to be picked
+/// again.
+fn same_plane_at_saved_point(st: &ModelState, picked: &Plane, at: Vec3) -> Option<Plane> {
+    let n = picked.normal();
+    if !at.is_finite() {
+        return None;
+    }
+    st.bodies.iter().filter(|b| !b.body.is_mesh()).find_map(|b| {
+        let tolerance = (b.body.size() * 1e-6).max(1e-6);
+        crate::name_lookup::faces_at_saved_point(b, at).into_iter().find_map(|(face, _)| {
+            let flat = b.body.planar_face(face)?;
+            let along = (flat.origin - picked.origin).dot(n);
+            (flat.normal().dot(n) > 1.0 - 1e-9 && along.abs() <= tolerance).then_some(*picked)
+        })
     })
 }
 
